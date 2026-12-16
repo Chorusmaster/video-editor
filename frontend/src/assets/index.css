@@ -1,0 +1,42 @@
+@import "tailwindcss";
+
+/* Firefox */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #3b463e #171b18;
+}
+
+/* Chrome, Edge, Safari */
+*::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+*::-webkit-scrollbar-track {
+  background: #171b18;
+  border-radius: 10px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: #3b463e;
+  border-radius: 10px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: #526055;
+}
+
+*::-webkit-scrollbar-corner {
+  background: #171b18;
+}
+
+.timeline-clip {
+  position: absolute;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.timeline-clip:active {
+  cursor: grabbing;
+}
