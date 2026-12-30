@@ -9,6 +9,10 @@ import { getMediaMetadata } from '@/features/media/utils/media.utils'
 import { useMediaStore } from '@/features/media/stores/media.store'
 import { useEditorStore } from '@/shared/stores/editor'
 import type { MediaFile } from '@/shared/types'
+import {
+  activeTimelineDrag,
+  clearTimelineDrag,
+} from '@/features/timeline/timeline-drag'
 
 vi.mock('@/features/media/api/media.api', () => ({
   deleteMedia: vi.fn(),
@@ -72,6 +76,39 @@ describe('media library presentation', () => {
     expect(cards[2]?.find('img').exists()).toBe(false)
     expect(cards[2]?.find('video').exists()).toBe(false)
     expect(cards[2]?.text()).toContain('music.mp3')
+  })
+
+  it('uses an invisible native drag image and publishes the dragged media descriptor', () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useMediaStore()
+    store.files = [image]
+    const wrapper = mount(MediaLibrary, { global: { plugins: [pinia] } })
+    const dataTransfer = {
+      effectAllowed: '',
+      setData: vi.fn(),
+      setDragImage: vi.fn(),
+    }
+    const dragstart = new Event('dragstart', { bubbles: true })
+    Object.defineProperty(dragstart, 'dataTransfer', { value: dataTransfer })
+
+    wrapper.get('.grid > button').element.dispatchEvent(dragstart)
+
+    expect(dataTransfer.setData).toHaveBeenCalledWith(
+      'application/x-video-editor-media',
+      image.id,
+    )
+    expect(dataTransfer.setDragImage).toHaveBeenCalled()
+    const nativeDragImage = dataTransfer.setDragImage.mock.calls[0]?.[0] as HTMLCanvasElement
+    expect(nativeDragImage.width).toBe(1)
+    expect(nativeDragImage.height).toBe(1)
+    expect(document.body.contains(nativeDragImage)).toBe(true)
+    expect(activeTimelineDrag.value).toEqual({ kind: 'media', mediaId: image.id })
+    wrapper.get('.grid > button').element.dispatchEvent(new Event('dragend', { bubbles: true }))
+    expect(activeTimelineDrag.value).toBeNull()
+    expect(document.body.contains(nativeDragImage)).toBe(false)
+    wrapper.unmount()
+    clearTimelineDrag()
   })
 })
 

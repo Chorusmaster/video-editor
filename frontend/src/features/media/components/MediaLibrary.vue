@@ -1,12 +1,25 @@
 <script setup lang="ts">
 import { Film, Music2, Upload } from "@lucide/vue";
 import { useMediaStore } from "@/features/media/stores/media.store.ts";
+import {
+  beginTimelineDrag,
+  clearTimelineDrag,
+  hideNativeDragImage,
+} from "@/features/timeline/timeline-drag";
 
 const mediaStore = useMediaStore();
 
 function startMediaDrag(event: DragEvent, mediaId: string) {
   event.dataTransfer?.setData("application/x-video-editor-media", mediaId);
-  if (event.dataTransfer) event.dataTransfer.effectAllowed = "copy";
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = "copy";
+    beginTimelineDrag({ kind: "media", mediaId });
+    hideNativeDragImage(event.dataTransfer);
+  }
+}
+
+function endMediaDrag() {
+  clearTimelineDrag();
 }
 
 async function removeSelected() {
@@ -66,6 +79,7 @@ async function removeSelected() {
         :class="mediaStore.selectedFileId === item.id ? 'border-emerald-400' : 'border-zinc-800'"
         @click="mediaStore.selectFile(item.id)"
         @dragstart="startMediaDrag($event, item.id)"
+        @dragend="endMediaDrag"
       >
         <div
           class="flex aspect-video items-center justify-center overflow-hidden bg-zinc-950"
