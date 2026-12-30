@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Film, Music2, Image, Upload } from "@lucide/vue";
+import { Music2, Upload } from "@lucide/vue";
 import { useMediaStore } from "@/features/media/stores/media.store.ts";
 
 const mediaStore = useMediaStore();
@@ -39,16 +39,28 @@ const mediaStore = useMediaStore();
         :key="item.id"
         class="min-w-0 overflow-hidden rounded-md border border-zinc-800 bg-zinc-800/50 text-left transition hover:border-zinc-600"
       >
-        <div class="flex aspect-video items-center justify-center bg-zinc-950">
-          <Film v-if="item.type === 'video'" :size="24" class="text-zinc-500" />
-
-          <Music2
-            v-else-if="item.type === 'audio'"
-            :size="24"
-            class="text-zinc-500"
+        <div
+          class="flex aspect-video items-center justify-center overflow-hidden bg-zinc-950"
+        >
+          <img
+            v-if="item.type === 'image'"
+            :src="item.src"
+            alt=""
+            draggable="false"
+            class="size-full object-cover"
           />
 
-          <Image v-else :size="24" class="text-zinc-500" />
+          <video
+            v-else-if="item.type === 'video'"
+            :src="item.src"
+            muted
+            playsinline
+            preload="metadata"
+            aria-hidden="true"
+            class="size-full object-cover"
+          />
+
+          <Music2 v-else :size="24" class="text-zinc-500" />
         </div>
 
         <div class="p-2">

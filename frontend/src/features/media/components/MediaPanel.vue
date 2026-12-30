@@ -17,13 +17,27 @@ const tabs = [
   { id: "files", label: "Files", icon: FolderOpen },
 ];
 
-function handleDrop(event: DragEvent) {
+async function handleDrop(event: DragEvent) {
   isDragging.value = false;
 
   const files = event.dataTransfer?.files;
   if (!files?.length) return;
 
-  mediaStore.addFiles(files);
+  try {
+    const result = await mediaStore.addFiles(files);
+
+    if (result.added > 0) {
+      console.log(`Added ${result.added} valid media file${result.added === 1 ? "" : "s"}.`);
+    }
+    if (result.invalid > 0) {
+      console.log(`Skipped ${result.invalid} invalid file${result.invalid === 1 ? "" : "s"}.`);
+    }
+    if (result.duplicates > 0) {
+      console.log(`Skipped ${result.duplicates} duplicate file${result.duplicates === 1 ? "" : "s"}.`);
+    }
+  } catch (error) {
+    console.error("Failed to process dropped media files.", error);
+  }
 }
 
 function handleDragOver(event: DragEvent) {

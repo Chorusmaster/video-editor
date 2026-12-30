@@ -1,8 +1,7 @@
-
 import { defineStore } from "pinia";
 import { ref } from "vue";
 import type { MediaFile } from "@/shared/types";
-import { getMediaType, getMediaMetadata } from "../utils/media.utils";
+import { getMediaType, getMediaMetadata, isDuplicate } from "../utils/media.utils";
 
 export const useMediaStore = defineStore("media", () => {
   const files = ref<MediaFile[]>([]);
@@ -39,9 +38,29 @@ export const useMediaStore = defineStore("media", () => {
       (file): file is MediaFile => file !== null,
     );
 
-    files.value.push(...validFiles);
+    const accepted: MediaFile[] = [];
+    let duplicates = 0;
 
-    return validFiles;
+    for (const file of validFiles) {
+      if (
+        files.value.some((existing) => isDuplicate(file, existing)) ||
+        accepted.some((existing) => isDuplicate(file, existing))
+      ) {
+        URL.revokeObjectURL(file.src);
+        duplicates += 1;
+        continue;
+      }
+
+      accepted.push(file);
+    }
+
+    files.value.push(...accepted);
+
+    return {
+      added: accepted.length,
+      invalid: added.length - validFiles.length,
+      duplicates,
+    };
   }
 
   function removeFile(id: string) {
