@@ -1,21 +1,23 @@
 <script setup lang="ts">
-import { ref } from "vue";
-import { Film, Music2, Image, Type, FolderOpen, Upload } from "@lucide/vue";
+import { onMounted, ref } from "vue";
+import { Film, FolderOpen, Upload } from "@lucide/vue";
 
 import MediaLibrary from "./MediaLibrary.vue";
 import { useMediaStore } from "@/features/media/stores/media.store.ts";
 
 const activeTab = ref("media");
 const isDragging = ref(false);
+const fileInput = ref<HTMLInputElement | null>(null);
 const mediaStore = useMediaStore();
 
 const tabs = [
   { id: "media", label: "Media", icon: Film },
-  { id: "audio", label: "Audio", icon: Music2 },
-  { id: "images", label: "Images", icon: Image },
-  { id: "text", label: "Text", icon: Type },
   { id: "files", label: "Files", icon: FolderOpen },
 ];
+
+onMounted(() => {
+  void mediaStore.loadFiles();
+});
 
 async function handleDrop(event: DragEvent) {
   isDragging.value = false;
@@ -23,6 +25,17 @@ async function handleDrop(event: DragEvent) {
   const files = event.dataTransfer?.files;
   if (!files?.length) return;
 
+  await importFiles(files);
+}
+
+async function handleFileSelection(event: Event) {
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement)) return;
+  if (input.files?.length) await importFiles(input.files);
+  input.value = "";
+}
+
+async function importFiles(files: FileList | File[]) {
   try {
     const result = await mediaStore.addFiles(files);
 
@@ -41,6 +54,8 @@ async function handleDrop(event: DragEvent) {
 }
 
 function handleDragOver(event: DragEvent) {
+  if (!event.dataTransfer?.types.includes('Files')) return;
+
   event.preventDefault();
   isDragging.value = true;
 }
@@ -79,6 +94,22 @@ function handleDragLeave(event: DragEvent) {
         "
       >
         <component :is="tab.icon" :size="18" />
+      </button>
+      <input
+        ref="fileInput"
+        type="file"
+        accept="image/*,video/*,audio/*"
+        multiple
+        class="hidden"
+        @change="handleFileSelection"
+      />
+      <button
+        class="ml-auto grid size-8 place-items-center rounded text-zinc-500 hover:bg-zinc-800 hover:text-white"
+        title="Import media"
+        aria-label="Import media"
+        @click="fileInput?.click()"
+      >
+        <Upload :size="16" />
       </button>
     </div>
 

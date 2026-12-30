@@ -1,12 +1,35 @@
 <script setup lang="ts">
-import { Music2, Upload } from "@lucide/vue";
+import { Film, Music2, Upload } from "@lucide/vue";
 import { useMediaStore } from "@/features/media/stores/media.store.ts";
 
 const mediaStore = useMediaStore();
+
+function startMediaDrag(event: DragEvent, mediaId: string) {
+  event.dataTransfer?.setData("application/x-video-editor-media", mediaId);
+  if (event.dataTransfer) event.dataTransfer.effectAllowed = "copy";
+}
+
+async function removeSelected() {
+  if (mediaStore.selectedFileId) {
+    await mediaStore.removeFile(mediaStore.selectedFileId);
+  }
+}
 </script>
 
 <template>
-  <div class="min-h-0 flex-1 overflow-y-auto px-3 pb-3 pt-3">
+  <div
+    class="min-h-0 flex-1 overflow-y-auto px-3 pb-3 pt-3"
+    @keydown.delete.prevent="removeSelected"
+    @keydown.backspace.prevent="removeSelected"
+  >
+    <p
+      v-if="mediaStore.isLoading"
+      role="status"
+      class="mb-3 text-xs text-zinc-400"
+    >
+      Loading media library...
+    </p>
+
     <!-- Empty state -->
     <div
       v-if="mediaStore.files.length === 0"
@@ -37,7 +60,12 @@ const mediaStore = useMediaStore();
       <button
         v-for="item in mediaStore.files"
         :key="item.id"
-        class="min-w-0 overflow-hidden rounded-md border border-zinc-800 bg-zinc-800/50 text-left transition hover:border-zinc-600"
+        draggable="true"
+        :aria-pressed="mediaStore.selectedFileId === item.id"
+        class="min-w-0 overflow-hidden rounded-md border bg-zinc-800/50 text-left transition hover:border-zinc-600"
+        :class="mediaStore.selectedFileId === item.id ? 'border-emerald-400' : 'border-zinc-800'"
+        @click="mediaStore.selectFile(item.id)"
+        @dragstart="startMediaDrag($event, item.id)"
       >
         <div
           class="flex aspect-video items-center justify-center overflow-hidden bg-zinc-950"
@@ -55,7 +83,7 @@ const mediaStore = useMediaStore();
             :src="item.src"
             muted
             playsinline
-            preload="metadata"
+            preload="auto"
             aria-hidden="true"
             class="size-full object-cover"
           />

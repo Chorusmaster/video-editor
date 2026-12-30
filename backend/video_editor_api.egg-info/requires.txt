@@ -1,0 +1,8 @@
+filetype<2,>=1.2
+fastapi<1,>=0.115
+python-multipart<1,>=0.0.20
+uvicorn[standard]<1,>=0.30
+
+[dev]
+httpx<1,>=0.27
+pytest<9,>=8

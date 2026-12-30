@@ -1,4 +1,7 @@
 schema: spec-driven
+rules:
+  tasks:
+    - Do not implement visual error or success messages unless explicitly requested. Log these messages to the console instead.
 
 # Project context (optional)
 # Add only constraints that should guide OpenSpec artifacts and workflows.

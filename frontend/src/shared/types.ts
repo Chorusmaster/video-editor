@@ -5,11 +5,15 @@ export interface MediaFile {
   name: string;
   type: MediaType;
   src: string;
-  size?: number;
+  size: number;
   lastModified?: number;
   duration?: number;
   width?: number;
   height?: number;
+}
+
+export interface ProjectMediaReference {
+  assetId: string
 }
 
 export interface Project {
@@ -18,8 +22,8 @@ export interface Project {
   width: number
   height: number
   frameRate: number
-  duration?: number
-  media: MediaFile[]
+  durationFrames?: number
+  media: ProjectMediaReference[]
   tracks: Track[]
   createdAt: number
   updatedAt: number
@@ -40,9 +44,9 @@ export interface Track {
 export interface Clip {
   id: string
   mediaId: string
-  start: number
-  end: number
-  offset: number
+  startFrame: number
+  endFrame: number
+  sourceOffsetFrame: number
   volume?: number
   effects: Effect[]
 }
@@ -69,7 +73,7 @@ export type SelectedElement =
 export interface EditorState {
   project: Project | null
   selectedElement: SelectedElement
-  currentTime: number
+  currentFrame: number
   playing: boolean
   zoom: number
 }
