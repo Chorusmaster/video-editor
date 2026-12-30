@@ -1,4 +1,8 @@
 import type { Clip, MediaFile, MediaType, Project, Track, TrackType } from '@/shared/types'
+import {
+  cloneClipKeyframes,
+  evaluateClipProperty,
+} from '@/features/preview/clip-properties'
 
 export interface SplitClips {
   left: Clip
@@ -68,28 +72,63 @@ export function constrainResizeBoundary(
 }
 
 export function splitClipAt(clip: Clip, frame: number, rightClipId: string): SplitClips {
+  const splitOffset = frame - clip.startFrame
+  const left = createClipSegment(clip, 0, splitOffset, clip.startFrame)
+  const right = createClipSegment(clip, splitOffset, clip.endFrame - clip.startFrame, frame)
   return {
-    left: { ...clip, endFrame: frame, effects: clip.effects.map((effect) => ({ ...effect })) },
-    right: {
-      ...clip,
-      id: rightClipId,
-      startFrame: frame,
-      sourceOffsetFrame: clip.sourceOffsetFrame + frame - clip.startFrame,
-      effects: clip.effects.map((effect) => ({ ...effect })),
-    },
+    left: { ...left, endFrame: frame },
+    right: { ...right, id: rightClipId },
   }
 }
 
 export function keepClipRightOf(clip: Clip, frame: number): Clip {
-  return {
-    ...clip,
-    startFrame: frame,
-    sourceOffsetFrame: clip.sourceOffsetFrame + frame - clip.startFrame,
-  }
+  const offset = frame - clip.startFrame
+  const segment = createClipSegment(clip, offset, clip.endFrame - clip.startFrame, frame)
+  segment.sourceOffsetFrame = clip.sourceOffsetFrame + offset
+  return segment
 }
 
 export function keepClipLeftOf(clip: Clip, frame: number): Clip {
-  return { ...clip, endFrame: frame }
+  const segment = createClipSegment(clip, 0, frame - clip.startFrame, clip.startFrame)
+  segment.endFrame = frame
+  return segment
+}
+
+export function resizeClipAnimation(clip: Clip, startFrame: number, endFrame: number): Clip {
+  const oldDuration = clip.endFrame - clip.startFrame
+  const newDuration = endFrame - startFrame
+  if (startFrame >= clip.startFrame) {
+    const retainedEnd = Math.min(oldDuration, endFrame - clip.startFrame)
+    const segment = createClipSegment(
+      clip,
+      startFrame - clip.startFrame,
+      retainedEnd,
+      startFrame,
+    )
+    segment.endFrame = endFrame
+    return segment
+  }
+
+  const addedFrames = clip.startFrame - startFrame
+  const keyframes = cloneClipKeyframes(clip.keyframes)
+  for (const property of Object.keys(keyframes) as Array<keyof typeof keyframes>) {
+    keyframes[property] = keyframes[property]
+      .map((keyframe) => ({ ...keyframe, frame: keyframe.frame + addedFrames }))
+      .filter((keyframe) => keyframe.frame < newDuration)
+  }
+  return {
+    ...clip,
+    startFrame,
+    endFrame,
+    transform: {
+      positionX: evaluateClipProperty(clip, 'positionX', 0),
+      positionY: evaluateClipProperty(clip, 'positionY', 0),
+      scale: evaluateClipProperty(clip, 'scale', 0),
+      rotation: evaluateClipProperty(clip, 'rotation', 0),
+      opacity: evaluateClipProperty(clip, 'opacity', 0),
+    },
+    keyframes,
+  }
 }
 
 export function duplicateClipAt(clip: Clip, id: string, startFrame: number): Clip {
@@ -99,6 +138,61 @@ export function duplicateClipAt(clip: Clip, id: string, startFrame: number): Cli
     id,
     startFrame,
     endFrame: startFrame + duration,
+    ...(clip.transform ? { transform: { ...clip.transform } } : {}),
+    ...(clip.keyframes ? { keyframes: cloneClipKeyframes(clip.keyframes) } : {}),
+    effects: clip.effects.map((effect) => ({ ...effect })),
+  }
+}
+
+function createClipSegment(
+  clip: Clip,
+  fromOffset: number,
+  toOffset: number,
+  startFrame: number,
+): Clip {
+  const duration = toOffset - fromOffset
+  const keyframes = cloneClipKeyframes(clip.keyframes)
+  const transform = {
+    positionX: evaluateClipProperty(clip, 'positionX', fromOffset),
+    positionY: evaluateClipProperty(clip, 'positionY', fromOffset),
+    scale: evaluateClipProperty(clip, 'scale', fromOffset),
+    rotation: evaluateClipProperty(clip, 'rotation', fromOffset),
+    opacity: evaluateClipProperty(clip, 'opacity', fromOffset),
+  }
+  for (const property of Object.keys(keyframes) as Array<keyof typeof keyframes>) {
+    const sourceKeyframes = clip.keyframes?.[property] ?? []
+    keyframes[property] = keyframes[property]
+      .filter((keyframe) => keyframe.frame >= fromOffset && keyframe.frame < toOffset)
+      .map((keyframe) => ({ ...keyframe, frame: keyframe.frame - fromOffset }))
+    if (
+      fromOffset > 0
+      && sourceKeyframes.length > 0
+      && !keyframes[property].some((keyframe) => keyframe.frame === 0)
+    ) {
+      keyframes[property].unshift({ frame: 0, value: transform[property] })
+    }
+    if (
+      duration > 0
+      && toOffset < clip.endFrame - clip.startFrame
+      && sourceKeyframes.some((keyframe) => keyframe.frame >= toOffset)
+    ) {
+      const boundaryFrame = duration - 1
+      if (!keyframes[property].some((keyframe) => keyframe.frame === boundaryFrame)) {
+        keyframes[property].push({
+          frame: boundaryFrame,
+          value: evaluateClipProperty(clip, property, fromOffset + boundaryFrame),
+        })
+        keyframes[property].sort((left, right) => left.frame - right.frame)
+      }
+    }
+  }
+  return {
+    ...clip,
+    startFrame,
+    endFrame: startFrame + duration,
+    sourceOffsetFrame: clip.sourceOffsetFrame + fromOffset,
+    transform,
+    keyframes,
     effects: clip.effects.map((effect) => ({ ...effect })),
   }
 }

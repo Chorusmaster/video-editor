@@ -48,8 +48,27 @@ export interface Clip {
   endFrame: number
   sourceOffsetFrame: number
   volume?: number
+  transform?: ClipTransform
+  keyframes?: ClipTransformKeyframes
   effects: Effect[]
 }
+
+export interface ClipTransform {
+  positionX: number
+  positionY: number
+  scale: number
+  rotation: number
+  opacity: number
+}
+
+export type ClipTransformProperty = keyof ClipTransform
+
+export interface ClipKeyframe {
+  frame: number
+  value: number
+}
+
+export type ClipTransformKeyframes = Record<ClipTransformProperty, ClipKeyframe[]>
 
 export type EffectType =
   | 'brightness'

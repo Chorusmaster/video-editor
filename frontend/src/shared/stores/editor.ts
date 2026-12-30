@@ -2,6 +2,8 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import type {
   Clip,
+  ClipTransform,
+  ClipTransformProperty,
   MediaFile,
   MediaType,
   Project,
@@ -9,6 +11,13 @@ import type {
   Track,
   TrackType,
 } from '@/shared/types'
+import {
+  cloneClipKeyframes,
+  createEmptyClipKeyframes,
+  DEFAULT_CLIP_TRANSFORM,
+  insertClipKeyframe,
+  isValidClipTransform,
+} from '@/features/preview/clip-properties'
 import {
   canPlace,
   createTrack,
@@ -20,6 +29,7 @@ import {
   keepClipRightOf,
   reconcileProjectMedia,
   removeEmptyTracks,
+  resizeClipAnimation,
   splitClipAt,
 } from './editor/timeline-operations'
 import {
@@ -168,6 +178,7 @@ export const useEditorStore = defineStore('editor', () => {
       startFrame: resolvedStartFrame,
       endFrame: resolvedStartFrame + clipDuration,
       sourceOffsetFrame: 0,
+      transform: { ...DEFAULT_CLIP_TRANSFORM },
       effects: [],
     }
     target.clips.push(clip)
@@ -179,6 +190,141 @@ export const useEditorStore = defineStore('editor', () => {
     recordTimelineEdit(timelineHistory.value, beforeEdit)
     errorMessage.value = ''
     return clip
+  }
+
+  function selectClip(clipId: string | null): boolean {
+    if (clipId === null) {
+      selectedElement.value = null
+      return true
+    }
+    const found = findClip(clipId)
+    if (!found) return false
+    selectedElement.value = { type: 'clip', element: found.clip }
+    return true
+  }
+
+  function setProjectDimensions(width: number, height: number): boolean {
+    const current = project.value
+    if (!current || !Number.isInteger(width) || width <= 0 || !Number.isInteger(height) || height <= 0) {
+      reportError('Project frame dimensions must be positive whole pixels.')
+      return false
+    }
+    if (current.width === width && current.height === height) return true
+    const beforeEdit = JSON.stringify(current)
+    current.width = width
+    current.height = height
+    finishTimelineEdit(current, beforeEdit)
+    return true
+  }
+
+  function setClipProperty(
+    clipId: string,
+    property: ClipTransformProperty,
+    value: number,
+    keyframe = false,
+  ): boolean {
+    const current = project.value
+    const found = findClip(clipId)
+    if (!current || !found || !Number.isFinite(value)) {
+      reportError('The selected clip property is invalid.')
+      return false
+    }
+    if (found.track.locked) {
+      reportError('Clips cannot be edited on a locked track.')
+      return false
+    }
+    const transform = { ...DEFAULT_CLIP_TRANSFORM, ...found.clip.transform, [property]: value }
+    if (!isValidClipTransform(transform)) {
+      reportError('The selected clip property is outside its valid range.')
+      return false
+    }
+
+    const beforeEdit = JSON.stringify(current)
+    if (keyframe) {
+      const frame = clipRelativeFrame(found.clip, currentFrame.value)
+      found.clip.keyframes = insertClipKeyframe(found.clip, property, frame, value)
+    } else {
+      found.clip.transform = transform
+    }
+    selectedElement.value = { type: 'clip', element: found.clip }
+    finishTimelineEdit(current, beforeEdit)
+    return true
+  }
+
+  function setClipVolume(clipId: string, percentage: number): boolean {
+    const current = project.value
+    const found = findClip(clipId)
+    if (
+      !current
+      || !found
+      || !Number.isFinite(percentage)
+      || percentage < 0
+      || percentage > 100
+    ) {
+      reportError('Clip volume must be between 0 and 100 percent.')
+      return false
+    }
+    if (found.track.locked) {
+      reportError('Clips cannot be edited on a locked track.')
+      return false
+    }
+    const beforeEdit = JSON.stringify(current)
+    found.clip.volume = percentage / 100
+    selectedElement.value = { type: 'clip', element: found.clip }
+    finishTimelineEdit(current, beforeEdit)
+    return true
+  }
+
+  function resetClipTransform(clipId: string): boolean {
+    const current = project.value
+    const found = findClip(clipId)
+    if (!current || !found) return false
+    if (found.track.locked) {
+      reportError('Clips cannot be edited on a locked track.')
+      return false
+    }
+    const beforeEdit = JSON.stringify(current)
+    found.clip.transform = { ...DEFAULT_CLIP_TRANSFORM }
+    found.clip.keyframes = createEmptyClipKeyframes()
+    selectedElement.value = { type: 'clip', element: found.clip }
+    finishTimelineEdit(current, beforeEdit)
+    return true
+  }
+
+  function commitCanvasTransform(clipId: string, transform: ClipTransform): boolean {
+    const current = project.value
+    const found = findClip(clipId)
+    const normalized = { ...DEFAULT_CLIP_TRANSFORM, ...transform }
+    if (!current || !found || !isValidClipTransform(normalized)) {
+      reportError('The selected clip transform is invalid.')
+      return false
+    }
+    if (found.track.locked) {
+      reportError('Clips cannot be edited on a locked track.')
+      return false
+    }
+
+    const beforeEdit = JSON.stringify(current)
+    const frame = clipRelativeFrame(found.clip, currentFrame.value)
+    const nextKeyframes = cloneClipKeyframes(found.clip.keyframes)
+    const nextTransform = { ...DEFAULT_CLIP_TRANSFORM, ...found.clip.transform }
+    for (const property of Object.keys(normalized) as ClipTransformProperty[]) {
+      if (nextKeyframes[property].length > 0) {
+        nextKeyframes[property] = insertClipKeyframe(
+          { ...found.clip, keyframes: nextKeyframes },
+          property,
+          frame,
+          normalized[property],
+        )[property]
+      } else {
+        nextTransform[property] = normalized[property]
+      }
+    }
+    found.clip.transform = nextTransform
+    found.clip.keyframes = nextKeyframes
+    selectedElement.value = { type: 'clip', element: found.clip }
+    finishTimelineEdit(current, beforeEdit)
+    return true
   }
 
   function moveClip(
@@ -341,8 +487,7 @@ export const useEditorStore = defineStore('editor', () => {
     }
 
     const beforeEdit = JSON.stringify(current)
-    clip.startFrame = startFrame
-    clip.endFrame = endFrame
+    Object.assign(clip, resizeClipAnimation(clip, startFrame, endFrame))
     clip.sourceOffsetFrame = sourceOffsetFrame
     selectedElement.value = { type: 'clip', element: clip }
     touchProject(current)
@@ -709,6 +854,12 @@ export const useEditorStore = defineStore('editor', () => {
     createProject,
     addMediaClip,
     addMediaClipToNewTrack,
+    selectClip,
+    setProjectDimensions,
+    setClipProperty,
+    setClipVolume,
+    resetClipTransform,
+    commitCanvasTransform,
     moveClip,
     moveClipToNewTrack,
     resizeClip,
@@ -742,6 +893,10 @@ function touchProject(project: Project) {
   )
   project.durationFrames = endFrame || undefined
   project.updatedAt = Date.now()
+}
+
+function clipRelativeFrame(clip: Clip, timelineFrame: number): number {
+  return Math.max(0, Math.min(clip.endFrame - clip.startFrame - 1, timelineFrame - clip.startFrame))
 }
 
 function messageFor(error: unknown): string {

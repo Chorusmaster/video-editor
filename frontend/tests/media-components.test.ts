@@ -113,6 +113,24 @@ describe('media library presentation', () => {
 })
 
 describe('media import feedback', () => {
+  it('clears the selected clip when the media panel is clicked', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    vi.mocked(listMedia).mockResolvedValue([image])
+    useMediaStore().files = [image]
+    const editor = useEditorStore()
+    editor.createProject()
+    editor.addMediaClip(image)
+    expect(editor.selectedElement).not.toBeNull()
+
+    const wrapper = mount(MediaPanel, { global: { plugins: [pinia] } })
+    await flushPromises()
+    await wrapper.get('.grid > button').trigger('click')
+
+    expect(editor.selectedElement).toBeNull()
+    wrapper.unmount()
+  })
+
   it('logs backend upload errors without displaying outcome messages', async () => {
     const pinia = createPinia()
     setActivePinia(pinia)

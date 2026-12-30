@@ -22,6 +22,16 @@ function media(id: string, type: 'video' | 'audio' | 'image'): MediaFile {
   }
 }
 
+function pointerEvent(type: string, clientX: number, clientY: number) {
+  const event = new Event(type, { bubbles: true })
+  Object.defineProperties(event, {
+    clientX: { value: clientX },
+    clientY: { value: clientY },
+    button: { value: 0 },
+  })
+  return event
+}
+
 beforeEach(() => {
   setActivePinia(createPinia())
   savedDescriptors.clear()
@@ -130,6 +140,194 @@ describe('preview panel', () => {
     await flushPromises()
 
     expect(wrapper.get('img').attributes('src')).toBe(still.src)
+    wrapper.unmount()
+  })
+
+  it('changes project frame presets and accepts valid custom dimensions', async () => {
+    const { editor, wrapper } = setup([])
+    const preset = wrapper.get('select[aria-label="Project frame ratio"]')
+    await preset.setValue('9:16')
+    expect(editor.project).toMatchObject({ width: 1080, height: 1920 })
+
+    await preset.setValue('custom')
+    await wrapper.get('input[aria-label="Custom frame width"]').setValue('1200')
+    await wrapper.get('input[aria-label="Custom frame height"]').setValue('1600')
+    expect(editor.project).toMatchObject({ width: 1200, height: 1600 })
+    expect(wrapper.get('[data-testid="project-frame"]').attributes('style'))
+      .toContain('width: 1200px')
+    expect(wrapper.get('[data-testid="project-frame"]').attributes('style'))
+      .toContain('height: 1600px')
+    wrapper.unmount()
+  })
+
+  it('keeps the empty preview black and fits the project ratio inside the available panel', async () => {
+    const { editor, wrapper } = setup([])
+    const frame = wrapper.get('[data-testid="project-frame"]')
+    expect(frame.classes()).toContain('bg-black')
+    expect(wrapper.text()).not.toContain('No visual clip')
+    expect(wrapper.text()).not.toContain('Create or open a project to preview')
+
+    const viewport = wrapper.get('[data-testid="preview-frame-viewport"]').element
+    Object.defineProperty(viewport, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({
+        width: 1000,
+        height: 600,
+        left: 0,
+        top: 0,
+        right: 1000,
+        bottom: 600,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }),
+    })
+    window.dispatchEvent(new Event('resize'))
+    await flushPromises()
+    expect(frame.attributes('style')).toContain('width: 1000px')
+    expect(frame.attributes('style')).toContain('height: 562.5px')
+
+    editor.setProjectDimensions(1080, 1920)
+    await flushPromises()
+    expect(frame.attributes('style')).toContain('width: 337.5px')
+    expect(frame.attributes('style')).toContain('height: 600px')
+    wrapper.unmount()
+  })
+
+  it('renders evaluated transform and opacity on visual media layers', async () => {
+    const image = { ...media('still-1', 'image'), width: 640, height: 480 }
+    const { editor, wrapper } = setup([image])
+    const clip = editor.addMediaClip(image)
+    expect(clip).not.toBeNull()
+    editor.setClipProperty(clip!.id, 'positionX', 10)
+    editor.setClipProperty(clip!.id, 'positionY', 5)
+    editor.setClipProperty(clip!.id, 'scale', 150)
+    editor.setClipProperty(clip!.id, 'rotation', 15)
+    editor.setClipProperty(clip!.id, 'opacity', 80)
+    await flushPromises()
+
+    const layer = wrapper.get(`[data-testid="visual-layer-${clip!.id}"]`)
+    expect(layer.attributes('style')).toContain('translate(10px, 5px) rotate(15deg) scale(1.5)')
+    expect(layer.attributes('style')).toContain('opacity: 0.8')
+    expect(wrapper.find('[data-testid="selected-clip-outline"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('keeps resize and rotation handles fixed-size as the clip is scaled', async () => {
+    const image = { ...media('still-1', 'image'), width: 640, height: 480 }
+    const { editor, wrapper } = setup([image])
+    const clip = editor.addMediaClip(image)
+    expect(clip).not.toBeNull()
+    await flushPromises()
+
+    const scaleHandle = wrapper.get('button[aria-label="Scale clip from se corner"]')
+    const rotationHandle = wrapper.get('button[aria-label="Rotate selected clip"]')
+    const initialPosition = scaleHandle.attributes('style')
+    expect(scaleHandle.classes()).toContain('size-3')
+    expect(rotationHandle.classes()).toContain('size-3')
+
+    editor.setClipProperty(clip!.id, 'scale', 200)
+    await flushPromises()
+    expect(scaleHandle.attributes('style')).not.toBe(initialPosition)
+    expect(scaleHandle.attributes('style')).toContain('translate(-50%, -50%)')
+    expect(scaleHandle.classes()).toContain('size-3')
+    expect(rotationHandle.classes()).toContain('size-3')
+    wrapper.unmount()
+  })
+
+  it('interpolates visible layers in track order and clips them at the project frame', async () => {
+    const lower = { ...media('lower', 'image'), width: 640, height: 480 }
+    const upper = { ...media('upper', 'image'), width: 640, height: 480 }
+    const { editor, wrapper } = setup([lower, upper])
+    const lowerClip = editor.addMediaClip(lower)
+    const upperClip = editor.addMediaClipToNewTrack(upper, 0)
+    expect(lowerClip).not.toBeNull()
+    expect(upperClip).not.toBeNull()
+    lowerClip!.keyframes = {
+      positionX: [{ frame: 0, value: 0 }, { frame: 30, value: 300 }],
+      positionY: [],
+      scale: [],
+      rotation: [],
+      opacity: [{ frame: 0, value: 100 }, { frame: 30, value: 0 }],
+    }
+    upperClip!.transform = {
+      positionX: 20,
+      positionY: 0,
+      scale: 100,
+      rotation: 0,
+      opacity: 100,
+    }
+    editor.seekToFrame(15)
+    await flushPromises()
+
+    const lowerLayer = wrapper.get(`[data-testid="visual-layer-${lowerClip!.id}"]`)
+    const upperLayer = wrapper.get(`[data-testid="visual-layer-${upperClip!.id}"]`)
+    expect(lowerLayer.attributes('style')).toContain('translate(150px)')
+    expect(lowerLayer.attributes('style')).toContain('opacity: 0.5')
+    expect(upperLayer.attributes('style')).toContain('z-index: 2')
+    expect(upperLayer.attributes('style')).toContain('translate(20px)')
+    expect(wrapper.get('[data-testid="project-frame"]').classes()).toContain('overflow-hidden')
+    editor.selectClip(lowerClip!.id)
+    upperLayer.element.dispatchEvent(pointerEvent('pointerdown', 960, 540))
+    window.dispatchEvent(pointerEvent('pointerup', 960, 540))
+    expect(editor.selectedElement).toMatchObject({ type: 'clip', element: { id: upperClip!.id } })
+
+    editor.setClipProperty(upperClip!.id, 'positionX', 2000)
+    await flushPromises()
+    expect(wrapper.get(`[data-testid="visual-layer-${upperClip!.id}"]`).attributes('style'))
+      .toContain('translate(2000px)')
+    const upperTrackId = editor.project?.tracks[1]?.id
+    expect(upperTrackId).toBeDefined()
+    editor.setTrackVisible(upperTrackId!, false)
+    await flushPromises()
+    expect(wrapper.find(`[data-testid="visual-layer-${upperClip!.id}"]`).exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('pauses playback and commits one undoable move, scale, and rotation per gesture', async () => {
+    const image = { ...media('still-1', 'image'), width: 640, height: 480 }
+    const { editor, wrapper } = setup([image])
+    let clip = editor.addMediaClip(image)
+    expect(clip).not.toBeNull()
+    vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1))
+    vi.stubGlobal('cancelAnimationFrame', vi.fn())
+    editor.playing = true
+
+    await flushPromises()
+    const layer = wrapper.get(`[data-testid="visual-layer-${clip!.id}"]`)
+    layer.element.dispatchEvent(pointerEvent('pointerdown', 960, 540))
+    expect(editor.playing).toBe(false)
+    window.dispatchEvent(pointerEvent('pointermove', 1060, 590))
+    window.dispatchEvent(pointerEvent('pointerup', 1060, 590))
+    await flushPromises()
+    expect(clip?.transform).toMatchObject({ positionX: 100, positionY: 50 })
+    expect(editor.undo()).toBe(true)
+    expect(editor.project?.tracks[0]?.clips[0]?.transform)
+      .toMatchObject({ positionX: 0, positionY: 0 })
+    clip = editor.project?.tracks[0]?.clips[0] ?? null
+    await flushPromises()
+
+    const scaleHandle = wrapper.get('button[aria-label="Scale clip from se corner"]')
+    scaleHandle.element.dispatchEvent(pointerEvent('pointerdown', 1680, 1080))
+    window.dispatchEvent(pointerEvent('pointermove', 1800, 1080))
+    window.dispatchEvent(pointerEvent('pointerup', 1800, 1080))
+    await flushPromises()
+    expect(clip?.transform?.scale).toBeGreaterThan(100)
+    expect(editor.undo()).toBe(true)
+    expect(editor.project?.tracks[0]?.clips[0]?.transform?.scale).toBe(100)
+    clip = editor.project?.tracks[0]?.clips[0] ?? null
+    await flushPromises()
+
+    const rotateHandle = wrapper.get('button[aria-label="Rotate selected clip"]')
+    rotateHandle.element.dispatchEvent(pointerEvent('pointerdown', 960, 0))
+    window.dispatchEvent(pointerEvent('pointermove', 1920, 540))
+    window.dispatchEvent(pointerEvent('pointerup', 1920, 540))
+    await flushPromises()
+    expect(clip?.transform?.rotation).toBeCloseTo(90)
+
+    wrapper.get('[data-testid="project-frame"]').element
+      .dispatchEvent(pointerEvent('pointerdown', 10, 10))
+    expect(editor.selectedElement).toBeNull()
     wrapper.unmount()
   })
 

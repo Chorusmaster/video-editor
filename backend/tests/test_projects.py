@@ -49,6 +49,38 @@ def project_payload(asset_id: str, project_id: str | None = None) -> dict:
     }
 
 
+def normalized_project_payload(project: dict) -> dict:
+    return {
+        **project,
+        "tracks": [
+            {
+                **track,
+                "clips": [
+                    {
+                        **clip,
+                        "transform": {
+                            "positionX": 0,
+                            "positionY": 0,
+                            "scale": 100,
+                            "rotation": 0,
+                            "opacity": 100,
+                        },
+                        "keyframes": {
+                            "positionX": [],
+                            "positionY": [],
+                            "scale": [],
+                            "rotation": [],
+                            "opacity": [],
+                        },
+                    }
+                    for clip in track["clips"]
+                ],
+            }
+            for track in project["tracks"]
+        ],
+    }
+
+
 def upload_png() -> str:
     response = client.post(
         "/api/assets",
@@ -66,8 +98,8 @@ def test_projects_save_list_and_reopen_with_asset_references(tmp_path, monkeypat
     saved = client.put(f"/api/projects/{project['id']}", json=project)
 
     assert saved.status_code == 200
-    assert saved.json() == project
-    assert client.get(f"/api/projects/{project['id']}").json() == project
+    assert saved.json() == normalized_project_payload(project)
+    assert client.get(f"/api/projects/{project['id']}").json() == normalized_project_payload(project)
     assert client.get("/api/projects").json() == [
         {"id": project["id"], "name": project["name"], "updatedAt": 2}
     ]
@@ -83,6 +115,21 @@ def test_save_rejects_unavailable_asset_reference(tmp_path, monkeypatch) -> None
     assert response.status_code == 422
     assert "unavailable media asset" in response.json()["detail"]
     assert client.get("/api/projects").json() == []
+
+
+def test_invalid_animation_does_not_overwrite_saved_project(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("VIDEO_EDITOR_DATA_DIR", str(tmp_path))
+    asset_id = upload_png()
+    original = project_payload(asset_id)
+    assert client.put(f"/api/projects/{original['id']}", json=original).status_code == 200
+    invalid = project_payload(asset_id, project_id=original["id"])
+    invalid["name"] = "Invalid replacement"
+    invalid["tracks"][0]["clips"][0]["transform"] = {"scale": 0}
+
+    response = client.put(f"/api/projects/{invalid['id']}", json=invalid)
+
+    assert response.status_code == 422
+    assert client.get(f"/api/projects/{original['id']}").json() == normalized_project_payload(original)
 
 
 def test_save_rejects_url_and_document_id_mismatch(tmp_path, monkeypatch) -> None:

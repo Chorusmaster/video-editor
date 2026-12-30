@@ -1,6 +1,8 @@
 import { apiUrl, readApiError } from '@/shared/api'
 import type {
   Clip,
+  ClipTransform,
+  ClipTransformProperty,
   Effect,
   EffectType,
   Project,
@@ -8,6 +10,12 @@ import type {
   Track,
   TrackType,
 } from '@/shared/types'
+import {
+  createEmptyClipKeyframes,
+  DEFAULT_CLIP_TRANSFORM,
+  isValidClipKeyframes,
+  isValidClipTransform,
+} from '@/features/preview/clip-properties'
 
 export interface ProjectSummary {
   id: string
@@ -22,6 +30,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function isInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value)
 }
+
+const transformProperties: ClipTransformProperty[] = [
+  'positionX',
+  'positionY',
+  'scale',
+  'rotation',
+  'opacity',
+]
 
 function isEffectType(value: unknown): value is EffectType {
   return value === 'brightness'
@@ -48,6 +64,7 @@ function parseEffect(value: unknown): Effect {
   if (
     !isEffectType(type)
     || typeof value.value !== 'number'
+    || !Number.isFinite(value.value)
     || typeof value.enabled !== 'boolean'
   ) {
     throw new Error('The project service returned an invalid effect.')
@@ -60,18 +77,79 @@ function parseEffect(value: unknown): Effect {
   }
 }
 
+function parseClipTransform(value: unknown): ClipTransform {
+  if (value === undefined) return { ...DEFAULT_CLIP_TRANSFORM }
+  if (
+    !isRecord(value)
+    || Object.keys(value).some((property) => !transformProperties.includes(property as ClipTransformProperty))
+  ) {
+    throw new Error('The project service returned an invalid clip transform.')
+  }
+
+  const transform = { ...DEFAULT_CLIP_TRANSFORM }
+  for (const property of transformProperties) {
+    const propertyValue = value[property]
+    if (propertyValue === undefined) continue
+    if (typeof propertyValue !== 'number' || !Number.isFinite(propertyValue)) {
+      throw new Error('The project service returned an invalid clip transform.')
+    }
+    transform[property] = propertyValue
+  }
+  if (!isValidClipTransform(transform)) {
+    throw new Error('The project service returned an invalid clip transform.')
+  }
+  return transform
+}
+
+function parseClipKeyframes(value: unknown, duration: number): Clip['keyframes'] {
+  if (value === undefined) return createEmptyClipKeyframes()
+  if (
+    !isRecord(value)
+    || Object.keys(value).some((property) => !transformProperties.includes(property as ClipTransformProperty))
+  ) {
+    throw new Error('The project service returned invalid clip keyframes.')
+  }
+
+  const keyframes = createEmptyClipKeyframes()
+  for (const property of transformProperties) {
+    const entries = value[property]
+    if (entries === undefined) continue
+    if (!Array.isArray(entries)) throw new Error('The project service returned invalid clip keyframes.')
+    keyframes[property] = entries.map((entry) => {
+      if (
+        !isRecord(entry)
+        || Object.keys(entry).some((field) => field !== 'frame' && field !== 'value')
+        || !isInteger(entry.frame)
+        || typeof entry.value !== 'number'
+        || !Number.isFinite(entry.value)
+      ) {
+        throw new Error('The project service returned invalid clip keyframes.')
+      }
+      return { frame: entry.frame, value: entry.value }
+    })
+  }
+  if (!isValidClipKeyframes(keyframes, duration)) {
+    throw new Error('The project service returned invalid clip keyframes.')
+  }
+  return keyframes
+}
+
 function parseClip(value: unknown): Clip {
   if (!isRecord(value)) throw new Error('The project service returned an invalid clip.')
   const { startFrame, endFrame, sourceOffsetFrame, volume, effects } = value
   if (
     !isInteger(startFrame)
+    || startFrame < 0
     || !isInteger(endFrame)
+    || endFrame <= startFrame
     || !isInteger(sourceOffsetFrame)
-    || (volume !== undefined && typeof volume !== 'number')
+    || sourceOffsetFrame < 0
+    || (volume !== undefined && (typeof volume !== 'number' || !Number.isFinite(volume)))
     || !Array.isArray(effects)
   ) {
     throw new Error('The project service returned an invalid clip.')
   }
+  const duration = endFrame - startFrame
   return {
     id: requiredString(value, 'id'),
     mediaId: requiredString(value, 'mediaId'),
@@ -79,6 +157,8 @@ function parseClip(value: unknown): Clip {
     endFrame,
     sourceOffsetFrame,
     ...(typeof volume === 'number' ? { volume } : {}),
+    transform: parseClipTransform(value.transform),
+    keyframes: parseClipKeyframes(value.keyframes, duration),
     effects: effects.map(parseEffect),
   }
 }
@@ -118,9 +198,12 @@ function parseProject(value: unknown): Project {
   if (
     !isRecord(value)
     || !isInteger(value.width)
+    || value.width <= 0
     || !isInteger(value.height)
+    || value.height <= 0
     || typeof value.frameRate !== 'number'
     || !Number.isFinite(value.frameRate)
+    || value.frameRate <= 0
     || !Array.isArray(value.media)
     || !Array.isArray(value.tracks)
     || !isInteger(value.createdAt)

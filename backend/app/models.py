@@ -44,6 +44,27 @@ class Effect(ContractModel):
     enabled: bool
 
 
+class ClipTransform(ContractModel):
+    position_x: float = Field(default=0, allow_inf_nan=False)
+    position_y: float = Field(default=0, allow_inf_nan=False)
+    scale: float = Field(default=100, gt=0, allow_inf_nan=False)
+    rotation: float = Field(default=0, allow_inf_nan=False)
+    opacity: float = Field(default=100, ge=0, le=100, allow_inf_nan=False)
+
+
+class ClipKeyframe(ContractModel):
+    frame: StrictInt = Field(ge=0)
+    value: float = Field(allow_inf_nan=False)
+
+
+class ClipKeyframes(ContractModel):
+    position_x: list[ClipKeyframe] = Field(default_factory=list)
+    position_y: list[ClipKeyframe] = Field(default_factory=list)
+    scale: list[ClipKeyframe] = Field(default_factory=list)
+    rotation: list[ClipKeyframe] = Field(default_factory=list)
+    opacity: list[ClipKeyframe] = Field(default_factory=list)
+
+
 class Clip(ContractModel):
     id: str = Field(min_length=1)
     media_id: str = Field(min_length=1)
@@ -51,12 +72,28 @@ class Clip(ContractModel):
     end_frame: StrictInt = Field(gt=0)
     source_offset_frame: StrictInt = Field(ge=0)
     volume: float | None = None
+    transform: ClipTransform = Field(default_factory=ClipTransform)
+    keyframes: ClipKeyframes = Field(default_factory=ClipKeyframes)
     effects: list[Effect] = Field(default_factory=list)
 
     @model_validator(mode="after")
-    def end_must_follow_start(self) -> "Clip":
+    def validate_frames_and_keyframes(self) -> "Clip":
         if self.end_frame <= self.start_frame:
             raise ValueError("endFrame must be greater than startFrame")
+        duration = self.end_frame - self.start_frame
+        for property_name in ("position_x", "position_y", "scale", "rotation", "opacity"):
+            keyframes = getattr(self.keyframes, property_name)
+            previous_frame = -1
+            for keyframe in keyframes:
+                if keyframe.frame <= previous_frame or keyframe.frame >= duration:
+                    raise ValueError(
+                        f"{property_name} keyframes must be ordered and within the clip duration"
+                    )
+                if property_name == "scale" and keyframe.value <= 0:
+                    raise ValueError("scale keyframes must be positive")
+                if property_name == "opacity" and not 0 <= keyframe.value <= 100:
+                    raise ValueError("opacity keyframes must be between 0 and 100")
+                previous_frame = keyframe.frame
         return self
 
 

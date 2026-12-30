@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { describe, expect, it, vi } from 'vitest'
 
 import TimelinePanel from '@/features/timeline/TimelinePanel.vue'
+import PreviewPanel from '@/features/preview/PreviewPanel.vue'
 import { useMediaStore } from '@/features/media/stores/media.store'
 import { useEditorStore } from '@/shared/stores/editor'
 import type { MediaFile, MediaType } from '@/shared/types'
@@ -30,7 +31,7 @@ function setup(media: MediaFile) {
   editor.createProject()
   useMediaStore().files = [media]
   const wrapper = mount(TimelinePanel, { global: { plugins: [pinia] } })
-  return { editor, wrapper }
+  return { editor, pinia, wrapper }
 }
 
 function setLaneOrigin(element: Element, left: number) {
@@ -106,6 +107,8 @@ describe('timeline panel', () => {
 
   it('positions the playhead at the nearest frame when the timeline is clicked', async () => {
     const { editor, wrapper } = setup(createMedia('video-1', 'video', 2))
+    const clip = editor.addMediaClip(createMedia('video-1', 'video', 2))
+    expect(clip).not.toBeNull()
     const ruler = wrapper.get('[data-testid="timeline-ruler"]')
     setLaneOrigin(ruler.element, 100)
     const click = new MouseEvent('click', { bubbles: true, clientX: 161 })
@@ -114,7 +117,58 @@ describe('timeline panel', () => {
     await flushPromises()
 
     expect(editor.currentFrame).toBe(31)
+    expect(editor.selectedElement).toBeNull()
     expect(wrapper.get('[data-testid="timeline-playhead"]').attributes('style')).toContain('62px')
+    wrapper.unmount()
+  })
+
+  it('seeks within a clip when clicking it and keeps the ruler playhead in sync', async () => {
+    const media = createMedia('video-1', 'video', 2)
+    const { editor, wrapper } = setup(media)
+    editor.addMediaClip(media)
+    await flushPromises()
+    const track = editor.project?.tracks[0]
+    expect(track).toBeDefined()
+    const lane = wrapper.get(`[data-testid="timeline-lane-${track!.id}"]`)
+    setLaneOrigin(lane.element, 100)
+
+    const clip = wrapper.get('[aria-label="video-1.video clip"]')
+    clip.element.dispatchEvent(new MouseEvent('click', {
+      bubbles: true,
+      clientX: 151,
+    }))
+    await flushPromises()
+
+    expect(editor.currentFrame).toBe(26)
+    expect(editor.selectedElement?.type).toBe('clip')
+    expect(wrapper.get('[data-testid="timeline-ruler"] [data-testid="timeline-playhead"]')
+      .attributes('style')).toContain('52px')
+    wrapper.unmount()
+  })
+
+  it('updates the visible ruler playhead as playback advances', async () => {
+    const image = createMedia('still-1', 'image')
+    const { editor, pinia, wrapper } = setup(image)
+    editor.addMediaClip(image)
+    const preview = mount(PreviewPanel, { global: { plugins: [pinia] } })
+    const callbacks: FrameRequestCallback[] = []
+    let nextId = 0
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      callbacks.push(callback)
+      nextId += 1
+      return nextId
+    })
+    vi.stubGlobal('cancelAnimationFrame', vi.fn())
+
+    await preview.get('[aria-label="Play"]').trigger('click')
+    callbacks.shift()?.(1000)
+    callbacks.shift()?.(1034)
+    await flushPromises()
+
+    expect(editor.currentFrame).toBe(1)
+    expect(wrapper.get('[data-testid="timeline-ruler"] [data-testid="timeline-playhead"]')
+      .attributes('style')).toContain('2px')
+    preview.unmount()
     wrapper.unmount()
   })
 
@@ -139,12 +193,15 @@ describe('timeline panel', () => {
 
   it('seeks to the horizontally visible timeline start from the ruler gutter', async () => {
     const { editor, wrapper } = setup(createMedia('video-1', 'video', 2))
+    editor.addMediaClip(createMedia('video-1', 'video', 2))
+    expect(editor.selectedElement).not.toBeNull()
     const viewport = wrapper.get('[data-testid="timeline-viewport"]').element as HTMLElement
     viewport.scrollLeft = 300
 
     await wrapper.get('[data-testid="timeline-ruler-gutter"]').trigger('click')
 
     expect(editor.currentFrame).toBe(150)
+    expect(editor.selectedElement).toBeNull()
     expect(wrapper.get('[data-testid="timeline-ruler-gutter"]').classes()).toContain('sticky')
     expect(wrapper.get('[data-testid="timeline-ruler"]').element.parentElement?.classList)
       .toContain('sticky')

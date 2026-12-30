@@ -4,11 +4,13 @@ import { Film, FolderOpen, Upload } from "@lucide/vue";
 
 import MediaLibrary from "./MediaLibrary.vue";
 import { useMediaStore } from "@/features/media/stores/media.store.ts";
+import { useEditorStore } from "@/shared/stores/editor";
 
 const activeTab = ref("media");
 const isDragging = ref(false);
 const fileInput = ref<HTMLInputElement | null>(null);
 const mediaStore = useMediaStore();
+const editorStore = useEditorStore();
 
 const tabs = [
   { id: "media", label: "Media", icon: Film },
@@ -73,6 +75,7 @@ function handleDragLeave(event: DragEvent) {
 <template>
   <aside
     class="relative flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-zinc-800 bg-zinc-900"
+    @click="editorStore.selectClip(null)"
     @dragover="handleDragOver"
     @dragleave="handleDragLeave"
     @drop.prevent="handleDrop"

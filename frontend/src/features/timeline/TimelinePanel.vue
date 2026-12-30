@@ -200,6 +200,19 @@ function seekFromPointer(event: MouseEvent) {
   if (target instanceof HTMLElement) {
     editorStore.seekToFrame(editorStore.snapPointerFrame(frameAtPointer(event, target)));
   }
+  editorStore.selectClip(null);
+}
+
+function selectClipAtPointer(event: MouseEvent, clip: Clip) {
+  const lane = event.currentTarget instanceof HTMLElement
+    ? event.currentTarget.parentElement
+    : null;
+  editorStore.selectClip(clip.id);
+  if (lane instanceof HTMLElement) {
+    editorStore.seekToFrame(
+      editorStore.snapPointerFrame(frameAtPointer(event, lane)),
+    );
+  }
 }
 
 function startDrag(event: DragEvent, trackId: string, clip: Clip) {
@@ -406,6 +419,7 @@ function seekToVisibleStart() {
   const scrollLeft = timelineViewport.value?.scrollLeft ?? 0;
   const frame = Math.round(scrollLeft / pixelsPerFrame.value);
   editorStore.seekToFrame(editorStore.snapPointerFrame(frame));
+  editorStore.selectClip(null);
 }
 
 function startResize(
@@ -526,7 +540,7 @@ onBeforeUnmount(() => {
 
 <template>
   <section
-    class="flex h-70 min-h-55 flex-col overflow-hidden rounded-lg border border-zinc-800 bg-zinc-900"
+    class="flex h-full min-h-0 flex-col overflow-hidden rounded-lg border border-zinc-800 bg-zinc-900"
   >
     <div class="shrink-0 border-b border-zinc-800 px-3 py-2">
       <div class="flex min-h-7 items-center justify-between gap-3">
@@ -663,6 +677,11 @@ onBeforeUnmount(() => {
             :style="{ width: `${timelineWidth}px` }"
             @click="seekFromPointer"
           >
+            <div
+              class="pointer-events-none absolute inset-y-0 z-20 w-px bg-rose-400"
+              :style="{ left: `${playheadLeft}px` }"
+              data-testid="timeline-playhead"
+            />
             <div
               v-for="tick in rulerTicks"
               :key="tick"
@@ -816,7 +835,7 @@ onBeforeUnmount(() => {
               class="absolute bottom-1 top-1 z-10 overflow-hidden rounded border border-emerald-400/50 bg-emerald-500/25 text-left text-[10px] text-emerald-200"
               :class="editorStore.selectedElement?.type === 'clip' && editorStore.selectedElement.element.id === clip.id ? 'ring-1 ring-emerald-300' : ''"
               :style="clipStyle(clip)"
-              @click.stop="editorStore.selectedElement = { type: 'clip', element: clip }"
+              @click.stop="selectClipAtPointer($event, clip)"
               @dragstart="startDrag($event, track.id, clip)"
               @dragend="endDrag"
             >
