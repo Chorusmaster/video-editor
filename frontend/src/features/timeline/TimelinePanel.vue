@@ -27,7 +27,7 @@ const icons = {
 
 <template>
   <section
-    class="flex h-[280px] min-h-[220px] flex-col overflow-hidden rounded-lg border border-zinc-800 bg-zinc-900"
+    class="flex h-70 min-h-55 flex-col overflow-hidden rounded-lg border border-zinc-800 bg-zinc-900"
   >
     <!-- Toolbar -->
     <div
@@ -47,13 +47,9 @@ const icons = {
         >
           <Plus :size="17" />
         </button>
-
-        <span class="ml-2 text-xs text-zinc-400">Timeline</span>
       </div>
 
       <div class="flex items-center gap-2">
-        <div class="h-5 w-px bg-zinc-700" />
-
         <button
           class="grid size-7 place-items-center rounded text-zinc-500 hover:bg-zinc-800"
         >
@@ -72,7 +68,7 @@ const icons = {
 
     <!-- Timeline -->
     <div class="min-h-0 flex-1 overflow-auto">
-      <div class="min-w-[700px]">
+      <div class="min-w-175">
         <!-- Ruler -->
         <div class="flex h-8 border-b border-zinc-800 bg-zinc-900">
           <div class="w-36 shrink-0 border-r border-zinc-800" />
@@ -94,7 +90,7 @@ const icons = {
         <div
           v-for="track in tracks"
           :key="track.id"
-          class="flex h-[46px] border-b border-zinc-800"
+          class="flex h-11.5 border-b border-zinc-800"
         >
           <div
             class="flex w-36 shrink-0 items-center gap-2 border-r border-zinc-800 bg-zinc-900 px-2"

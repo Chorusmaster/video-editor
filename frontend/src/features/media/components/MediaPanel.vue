@@ -1,0 +1,98 @@
+<script setup lang="ts">
+import { ref } from "vue";
+import { Film, Music2, Image, Type, FolderOpen, Upload } from "@lucide/vue";
+
+import MediaLibrary from "./MediaLibrary.vue";
+import { useMediaStore } from "@/features/media/stores/media.store.ts";
+
+const activeTab = ref("media");
+const isDragging = ref(false);
+const mediaStore = useMediaStore();
+
+const tabs = [
+  { id: "media", label: "Media", icon: Film },
+  { id: "audio", label: "Audio", icon: Music2 },
+  { id: "images", label: "Images", icon: Image },
+  { id: "text", label: "Text", icon: Type },
+  { id: "files", label: "Files", icon: FolderOpen },
+];
+
+function handleDrop(event: DragEvent) {
+  isDragging.value = false;
+
+  const files = event.dataTransfer?.files;
+  if (!files?.length) return;
+
+  mediaStore.addFiles(files);
+}
+
+function handleDragOver(event: DragEvent) {
+  event.preventDefault();
+  isDragging.value = true;
+}
+
+function handleDragLeave(event: DragEvent) {
+  const target = event.currentTarget as HTMLElement;
+  const related = event.relatedTarget as Node | null;
+
+  if (!related || !target.contains(related)) {
+    isDragging.value = false;
+  }
+}
+</script>
+
+<template>
+  <aside
+    class="relative flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-zinc-800 bg-zinc-900"
+    @dragover="handleDragOver"
+    @dragleave="handleDragLeave"
+    @drop.prevent="handleDrop"
+  >
+    <!-- Navigation -->
+    <div
+      class="flex h-12 shrink-0 items-center gap-1 border-b border-zinc-800 px-2"
+    >
+      <button
+        v-for="tab in tabs"
+        :key="tab.id"
+        @click="activeTab = tab.id"
+        :title="tab.label"
+        class="flex h-9 w-9 items-center justify-center rounded-md transition"
+        :class="
+          activeTab === tab.id
+            ? 'bg-zinc-800 text-white'
+            : 'text-zinc-500 hover:bg-zinc-800/60 hover:text-zinc-300'
+        "
+      >
+        <component :is="tab.icon" :size="18" />
+      </button>
+    </div>
+
+    <!-- Menu content -->
+    <div class="relative flex min-h-0 flex-1 flex-col">
+      <MediaLibrary v-if="activeTab === 'media'" />
+
+      <div
+        v-else
+        class="flex flex-1 items-center justify-center text-sm text-zinc-500"
+      >
+        {{ tabs.find((tab) => tab.id === activeTab)?.label }}
+      </div>
+
+      <!-- Drag & Drop overlay -->
+      <div
+        v-if="isDragging"
+        class="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 border-2 border-dashed border-emerald-500 bg-emerald-500/10 backdrop-blur-sm"
+      >
+        <div class="rounded-full bg-emerald-500/20 p-4">
+          <Upload :size="28" class="text-emerald-400" />
+        </div>
+
+        <div class="text-center">
+          <p class="text-sm font-medium text-white">Drop files here</p>
+          <p class="mt-1 text-xs text-zinc-400">Add media to your project</p>
+        </div>
+      </div>
+    </div>
+  </aside>
+</template>

@@ -5,9 +5,7 @@ import {
   SkipForward,
   Maximize,
   Volume2,
-  Monitor,
-  ChevronDown,
-  Expand,
+  Monitor
 } from "@lucide/vue";
 </script>
 
@@ -16,23 +14,10 @@ import {
     class="flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-400"
   >
     <!-- Header -->
-    <header
-      class="flex h-10.5 shrink-0 items-center justify-between px-3.5"
-    >
+    <header class="flex h-10.5 shrink-0 items-center justify-between px-3.5">
       <div class="flex items-center gap-2">
         <Monitor :size="16" class="text-emerald-400" />
         <h2 class="text-sm font-semibold text-zinc-200">Preview</h2>
-      </div>
-
-      <div class="flex items-center gap-1">
-        <button
-          v-for="(Icon, index) in [Expand, Maximize]"
-          :key="index"
-          class="flex size-7 items-center justify-center rounded-md transition hover:bg-zinc-800 hover:text-zinc-100"
-          :title="index === 0 ? 'Expand preview' : 'Fullscreen'"
-        >
-          <component :is="Icon" :size="15" />
-        </button>
       </div>
     </header>
 
@@ -70,7 +55,7 @@ import {
 
       <div class="flex items-center gap-1.5">
         <button
-          class="flex size-[30px] items-center justify-center rounded-md transition hover:bg-zinc-800 hover:text-zinc-100"
+          class="flex size-7.5 items-center justify-center rounded-md transition hover:bg-zinc-800 hover:text-zinc-100"
           title="Go to start"
         >
           <SkipBack :size="17" />
@@ -91,30 +76,13 @@ import {
         </button>
       </div>
 
-      <div class="ml-6 flex items-center gap-1.5">
+      <div class="ml-24 flex items-center gap-1.5">
         <button
-          class="flex size-7.5 items-center justify-center rounded-md transition hover:bg-zinc-800 hover:text-zinc-100"
-          title="Toggle audio"
+          class="flex size-7 items-center justify-center rounded-md transition hover:bg-zinc-800 hover:text-zinc-100"
+          title="Fullscreen"
         >
-          <Volume2 :size="17" />
+          <Maximize :size="15" />
         </button>
-
-        <div class="relative flex items-center">
-          <select
-            class="cursor-pointer appearance-none rounded-md border border-zinc-700 bg-zinc-800 py-1.5 pl-2 pr-7 text-[11px] text-zinc-300 outline-none transition focus:border-emerald-500"
-          >
-            <option>25%</option>
-            <option>50%</option>
-            <option>75%</option>
-            <option selected>100%</option>
-            <option>Fit</option>
-          </select>
-
-          <ChevronDown
-            :size="13"
-            class="pointer-events-none absolute right-2 text-zinc-500"
-          />
-        </div>
       </div>
     </footer>
   </section>
