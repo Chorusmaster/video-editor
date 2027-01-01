@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import {
   ArrowLeftToLine,
   ArrowRightToLine,
@@ -35,6 +35,9 @@ import {
 } from "@/shared/stores/editor/timeline-operations";
 import type { Clip, MediaType, Track, TrackType } from "@/shared/types";
 
+// Matches the `w-64` track header column.
+const TRACK_HEADER_WIDTH = 256;
+
 const editorStore = useEditorStore();
 const mediaStore = useMediaStore();
 const pixelsPerSecond = computed(() => 60 * editorStore.zoom);
@@ -59,9 +62,16 @@ const trackNameDraft = ref("");
 const timelineViewport = ref<HTMLElement | null>(null);
 const draggedTrackId = ref<string | null>(null);
 const dragOverTrackId = ref<string | null>(null);
+const dragGhost = ref<DragGhost | null>(null);
+const draggedClipId = computed(() =>
+  activeTimelineDrag.value?.kind === "clip" ? activeTimelineDrag.value.clipId : null,
+);
 const totalSeconds = computed(() => {
   const frameRate = editorStore.project?.frameRate ?? 30;
-  const duration = editorStore.project?.durationFrames ?? 0;
+  const ghostEnd = dragGhost.value
+    ? dragGhost.value.startFrame + dragGhost.value.duration
+    : 0;
+  const duration = Math.max(editorStore.project?.durationFrames ?? 0, ghostEnd);
   return Math.max(15, Math.ceil(duration / frameRate) + 5);
 });
 const timelineWidth = computed(() => totalSeconds.value * pixelsPerSecond.value);
@@ -104,7 +114,23 @@ interface ResizePreview {
 
 let resizeSession: ResizeSession | null = null;
 const resizePreview = ref<ResizePreview | null>(null);
-const dragGhost = ref<DragGhost | null>(null);
+
+// A cancelled drag reports `dragend` to its source, which may be another panel.
+watch(activeTimelineDrag, (descriptor) => {
+  if (!descriptor) dragGhost.value = null;
+});
+
+watch(() => editorStore.currentFrame, revealPlayhead, { flush: "post" });
+
+function revealPlayhead() {
+  const viewport = timelineViewport.value;
+  if (!viewport) return;
+  const visibleWidth = viewport.clientWidth - TRACK_HEADER_WIDTH;
+  if (visibleWidth <= 0) return;
+  const offset = playheadLeft.value - viewport.scrollLeft;
+  if (offset >= -10 && offset <= visibleWidth) return;
+  viewport.scrollLeft = Math.max(0, playheadLeft.value - visibleWidth * 0.1);
+}
 
 function setZoom(event: Event) {
   const input = event.target
@@ -216,6 +242,12 @@ function selectClipAtPointer(event: MouseEvent, clip: Clip) {
 }
 
 function startDrag(event: DragEvent, trackId: string, clip: Clip) {
+  // The resize handles live inside the draggable clip; do not let the browser
+  // turn a resize into a move.
+  if (resizeSession) {
+    event.preventDefault();
+    return;
+  }
   if (event.dataTransfer) {
     const element = event.currentTarget;
     const duration = clip.endFrame - clip.startFrame;
@@ -253,7 +285,7 @@ function handleDragOver(event: DragEvent, destination?: Track) {
   }
 
   if (destination?.locked) {
-    dragGhost.value = null;
+    rejectDragOver(event);
     return;
   }
 
@@ -283,12 +315,12 @@ function handleDragOver(event: DragEvent, destination?: Track) {
     type = sourceTrack.type;
     duration = clip.endFrame - clip.startFrame;
     label = mediaName(clip.mediaId);
-    ignoreClipId = destination?.id === sourceTrack.id ? clip.id : undefined;
+    ignoreClipId = clip.id;
     grabOffsetFrames = descriptor.grabOffsetFrames;
   }
 
   if (duration < 1 || (destination && destination.type !== type)) {
-    dragGhost.value = null;
+    rejectDragOver(event);
     return;
   }
 
@@ -303,8 +335,14 @@ function handleDragOver(event: DragEvent, destination?: Track) {
       type,
       pointerFrame - grabOffsetFrames,
       duration,
+      ignoreClipId,
     );
   dragGhost.value = { trackId: destination?.id ?? null, startFrame, duration, label };
+}
+
+function rejectDragOver(event: DragEvent) {
+  dragGhost.value = null;
+  if (event.dataTransfer) event.dataTransfer.dropEffect = "none";
 }
 
 function clearGhostWhenLeaving(event: DragEvent) {
@@ -431,6 +469,11 @@ function startResize(
   if (editorStore.project?.tracks.find((track) => track.id === trackId)?.locked) return;
   event.preventDefault();
   event.stopPropagation();
+  // Keeps the click that follows the gesture on the handle, so releasing over
+  // the lane does not seek or clear the selection.
+  if (event.currentTarget instanceof HTMLElement && typeof event.pointerId === "number") {
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
   const media = mediaStore.files.find((item) => item.id === clip.mediaId);
   const frameRate = editorStore.project?.frameRate ?? 30;
   resizeSession = {
@@ -678,10 +721,12 @@ onBeforeUnmount(() => {
             @click="seekFromPointer"
           >
             <div
-              class="pointer-events-none absolute inset-y-0 z-20 w-px bg-rose-400"
+              class="pointer-events-none absolute inset-y-0 z-40 w-0.5 bg-rose-500"
               :style="{ left: `${playheadLeft}px` }"
               data-testid="timeline-playhead"
-            />
+            >
+              <span class="playhead-handle absolute -left-1.25 top-0 h-3.5 w-3 bg-rose-500" />
+            </div>
             <div
               v-for="tick in rulerTicks"
               :key="tick"
@@ -704,7 +749,7 @@ onBeforeUnmount(() => {
           <div
             data-testid="timeline-empty-lane"
             aria-label="Timeline drop area"
-            class="relative flex h-full shrink-0 items-center border-r border-zinc-800 bg-zinc-900/50 px-3 text-[11px] text-zinc-600"
+            class="relative isolate flex h-full shrink-0 items-center border-r border-zinc-800 bg-zinc-900/50 px-3 text-[11px] text-zinc-600"
             :style="{ width: `${timelineWidth}px` }"
             @click="seekFromPointer"
             @dragover="handleDragOver"
@@ -715,14 +760,14 @@ onBeforeUnmount(() => {
             <div
               v-if="dragGhost?.trackId === null"
               data-testid="timeline-drag-ghost"
-              class="pointer-events-none absolute bottom-1 top-1 z-10 overflow-hidden rounded border border-dashed border-emerald-300 bg-emerald-400/20 px-2 py-1 text-[10px] text-emerald-100"
+              class="pointer-events-none absolute bottom-1 top-1 z-20 overflow-hidden truncate rounded border border-dashed border-emerald-300 bg-emerald-500/40 px-2 py-1 text-[10px] text-emerald-50"
               :style="{ left: `${dragGhost.startFrame * pixelsPerFrame}px`, width: `${dragGhost.duration * pixelsPerFrame}px` }"
             >
               {{ dragGhost.label }}
             </div>
             <div
               v-if="editorStore.project"
-              class="pointer-events-none absolute inset-y-0 z-20 w-px bg-rose-400"
+              class="pointer-events-none absolute inset-y-0 z-40 w-0.5 bg-rose-500"
               :style="{ left: `${playheadLeft}px` }"
               data-testid="timeline-playhead"
             />
@@ -802,7 +847,7 @@ onBeforeUnmount(() => {
           </div>
 
           <div
-            class="relative h-full shrink-0 bg-zinc-900/50"
+            class="relative isolate h-full shrink-0 bg-zinc-900/50"
             :style="{ width: `${timelineWidth}px` }"
             :aria-label="`${track.name} timeline`"
             :data-testid="`timeline-lane-${track.id}`"
@@ -821,7 +866,7 @@ onBeforeUnmount(() => {
             <div
               v-if="dragGhost?.trackId === track.id"
               data-testid="timeline-drag-ghost"
-              class="pointer-events-none absolute bottom-1 top-1 z-10 overflow-hidden rounded border border-dashed border-emerald-300 bg-emerald-400/20 px-2 py-1 text-[10px] text-emerald-100"
+              class="pointer-events-none absolute bottom-1 top-1 z-20 overflow-hidden truncate rounded border border-dashed border-emerald-300 bg-emerald-500/40 px-2 py-1 text-[10px] text-emerald-50"
               :style="{ left: `${dragGhost.startFrame * pixelsPerFrame}px`, width: `${dragGhost.duration * pixelsPerFrame}px` }"
             >
               {{ dragGhost.label }}
@@ -833,7 +878,10 @@ onBeforeUnmount(() => {
               :aria-pressed="editorStore.selectedElement?.type === 'clip' && editorStore.selectedElement.element.id === clip.id"
               :draggable="!track.locked"
               class="absolute bottom-1 top-1 z-10 overflow-hidden rounded border border-emerald-400/50 bg-emerald-500/25 text-left text-[10px] text-emerald-200"
-              :class="editorStore.selectedElement?.type === 'clip' && editorStore.selectedElement.element.id === clip.id ? 'ring-1 ring-emerald-300' : ''"
+              :class="[
+                editorStore.selectedElement?.type === 'clip' && editorStore.selectedElement.element.id === clip.id ? 'ring-1 ring-emerald-300' : '',
+                draggedClipId === clip.id ? 'opacity-40' : '',
+              ]"
               :style="clipStyle(clip)"
               @click.stop="selectClipAtPointer($event, clip)"
               @dragstart="startDrag($event, track.id, clip)"
@@ -855,7 +903,7 @@ onBeforeUnmount(() => {
             </div>
             <div
               v-if="editorStore.project"
-              class="pointer-events-none absolute inset-y-0 z-20 w-px bg-rose-400"
+              class="pointer-events-none absolute inset-y-0 z-40 w-0.5 bg-rose-500"
               :style="{ left: `${playheadLeft}px` }"
               data-testid="timeline-playhead"
             />
@@ -883,7 +931,7 @@ onBeforeUnmount(() => {
           <div
             data-testid="timeline-new-track-lane"
             aria-label="Create track drop area"
-            class="relative flex h-full shrink-0 items-center border-r border-zinc-800 bg-zinc-900/50 px-3 text-[11px] text-zinc-600"
+            class="relative isolate flex h-full shrink-0 items-center border-r border-zinc-800 bg-zinc-900/50 px-3 text-[11px] text-zinc-600"
             :style="{ width: `${timelineWidth}px` }"
             @dragover="handleDragOver"
             @dragleave="clearGhostWhenLeaving"
@@ -893,11 +941,16 @@ onBeforeUnmount(() => {
             <div
               v-if="dragGhost?.trackId === null"
               data-testid="timeline-drag-ghost"
-              class="pointer-events-none absolute bottom-1 top-1 z-10 overflow-hidden rounded border border-dashed border-emerald-300 bg-emerald-400/20 px-2 py-1 text-[10px] text-emerald-100"
+              class="pointer-events-none absolute bottom-1 top-1 z-20 overflow-hidden truncate rounded border border-dashed border-emerald-300 bg-emerald-500/40 px-2 py-1 text-[10px] text-emerald-50"
               :style="{ left: `${dragGhost.startFrame * pixelsPerFrame}px`, width: `${dragGhost.duration * pixelsPerFrame}px` }"
             >
               {{ dragGhost.label }}
             </div>
+            <div
+              class="pointer-events-none absolute inset-y-0 z-40 w-0.5 bg-rose-500"
+              :style="{ left: `${playheadLeft}px` }"
+              data-testid="timeline-playhead"
+            />
           </div>
         </div>
       </div>
@@ -905,3 +958,9 @@ onBeforeUnmount(() => {
 
   </section>
 </template>
+
+<style scoped>
+.playhead-handle {
+  clip-path: polygon(0 0, 100% 0, 100% 60%, 50% 100%, 0 60%);
+}
+</style>

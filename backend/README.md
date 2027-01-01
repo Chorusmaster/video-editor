@@ -34,6 +34,7 @@ Available operations:
 - `GET /api/projects` lists saved projects.
 - `PUT /api/projects/{project_id}` validates and saves project JSON.
 - `GET /api/projects/{project_id}` validates and opens a project.
+- `DELETE /api/projects/{project_id}` deletes a saved project; its media assets are kept.
 
 Run backend tests from `backend`:
 

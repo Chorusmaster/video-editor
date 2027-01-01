@@ -21,6 +21,12 @@ export interface ProjectSummary {
   id: string
   name: string
   updatedAt: number
+  width?: number
+  height?: number
+  frameRate?: number
+  durationFrames?: number
+  clipCount?: number
+  coverAssetId?: string
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -247,7 +253,25 @@ function parseProjectSummary(value: unknown): ProjectSummary {
     id: requiredString(value, 'id'),
     name: requiredString(value, 'name'),
     updatedAt: value.updatedAt,
+    ...optionalNumbers(value),
+    ...(typeof value.coverAssetId === 'string' ? { coverAssetId: value.coverAssetId } : {}),
   }
+}
+
+function optionalNumbers(record: Record<string, unknown>): Partial<ProjectSummary> {
+  const details: Partial<ProjectSummary> = {}
+  for (const field of ['width', 'height', 'frameRate', 'durationFrames', 'clipCount'] as const) {
+    const value = record[field]
+    if (typeof value === 'number' && Number.isFinite(value)) details[field] = value
+  }
+  return details
+}
+
+export async function deleteProject(projectId: string): Promise<void> {
+  const response = await fetch(apiUrl(`/api/projects/${encodeURIComponent(projectId)}`), {
+    method: 'DELETE',
+  })
+  if (!response.ok) throw new Error(await readApiError(response))
 }
 
 export async function listProjects(): Promise<ProjectSummary[]> {

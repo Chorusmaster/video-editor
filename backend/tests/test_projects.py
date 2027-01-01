@@ -101,8 +101,32 @@ def test_projects_save_list_and_reopen_with_asset_references(tmp_path, monkeypat
     assert saved.json() == normalized_project_payload(project)
     assert client.get(f"/api/projects/{project['id']}").json() == normalized_project_payload(project)
     assert client.get("/api/projects").json() == [
-        {"id": project["id"], "name": project["name"], "updatedAt": 2}
+        {
+            "id": project["id"],
+            "name": project["name"],
+            "updatedAt": 2,
+            "width": 1920,
+            "height": 1080,
+            "frameRate": 30,
+            "clipCount": 1,
+            "coverAssetId": asset_id,
+        }
     ]
+
+
+def test_delete_project_removes_it_and_releases_its_media(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("VIDEO_EDITOR_DATA_DIR", str(tmp_path))
+    asset_id = upload_png()
+    project = project_payload(asset_id)
+    url = f"/api/projects/{project['id']}"
+    assert client.put(url, json=project).status_code == 200
+
+    assert client.delete(url).status_code == 204
+
+    assert client.get(url).status_code == 404
+    assert client.get("/api/projects").json() == []
+    assert client.delete(url).status_code == 404
+    assert client.delete(f"/api/assets/{asset_id}").status_code == 204
 
 
 def test_save_rejects_unavailable_asset_reference(tmp_path, monkeypatch) -> None:

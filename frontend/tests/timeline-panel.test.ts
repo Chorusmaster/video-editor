@@ -665,4 +665,58 @@ describe('timeline panel', () => {
     wrapper.unmount()
     clearTimelineDrag()
   })
+
+  it('does not start a clip move while a resize handle is being dragged', async () => {
+    const media = createMedia('video-1', 'video', 2)
+    const { editor, wrapper } = setup(media)
+    editor.addMediaClip(media)
+    await flushPromises()
+    const pointerDown = new Event('pointerdown', { bubbles: true, cancelable: true })
+    Object.defineProperty(pointerDown, 'clientX', { value: 200 })
+    wrapper.get('[aria-label="Resize clip end"]').element.dispatchEvent(pointerDown)
+
+    const dragstart = new Event('dragstart', { bubbles: true, cancelable: true })
+    wrapper.get('[aria-label="video-1.video clip"]').element.dispatchEvent(dragstart)
+
+    expect(dragstart.defaultPrevented).toBe(true)
+    expect(activeTimelineDrag.value).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('previews a new-track move exactly where the clip lands, ignoring its own edges', async () => {
+    const media = createMedia('video-1', 'video', 2)
+    const { editor, wrapper } = setup(media)
+    const clip = editor.addMediaClip(media, undefined, 60)
+    const track = editor.project!.tracks[0]!
+    await flushPromises()
+    const lane = wrapper.get('[data-testid="timeline-new-track-lane"]')
+    setLaneOrigin(lane.element, 100)
+    beginTimelineDrag({ kind: 'clip', trackId: track.id, clipId: clip!.id, grabOffsetFrames: 0 })
+    const dragover = new Event('dragover', { bubbles: true, cancelable: true })
+    Object.defineProperty(dragover, 'clientX', { value: 226 })
+    lane.element.dispatchEvent(dragover)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="timeline-drag-ghost"]').attributes('style'))
+      .toContain('left: 126px')
+
+    dropEvent(lane.element, 226, {})
+    expect(editor.project?.tracks[0]?.clips[0]?.startFrame).toBe(63)
+    wrapper.unmount()
+  })
+
+  it('removes the ghost when a media drag is cancelled from the library', async () => {
+    const media = createMedia('video-1', 'video', 2)
+    const { wrapper } = setup(media)
+    beginTimelineDrag({ kind: 'media', mediaId: media.id })
+    const dragover = new Event('dragover', { bubbles: true, cancelable: true })
+    Object.defineProperty(dragover, 'clientX', { value: 30 })
+    wrapper.get('[data-testid="timeline-empty-lane"]').element.dispatchEvent(dragover)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="timeline-drag-ghost"]').exists()).toBe(true)
+
+    clearTimelineDrag()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="timeline-drag-ghost"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
 })

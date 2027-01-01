@@ -86,4 +86,37 @@ describe('editor project persistence', () => {
     ])
     expect(store.isDirty).toBe(false)
   })
+
+  it('keeps edits made while a save is in flight', async () => {
+    const store = useEditorStore()
+    store.project = structuredClone(project)
+    let finish: () => void = () => {}
+    vi.mocked(persistProject).mockImplementation((value) => {
+      const sent = JSON.parse(JSON.stringify(value)) as Project
+      return new Promise((resolve) => { finish = () => resolve(sent) })
+    })
+
+    const saving = store.saveCurrentProject()
+    store.project!.name = 'Renamed during save'
+    finish()
+
+    await expect(saving).resolves.toBe(true)
+    expect(store.project?.name).toBe('Renamed during save')
+    expect(store.isDirty).toBe(true)
+  })
+
+  it('continues in the saved copy and never undoes back into the original', async () => {
+    const store = useEditorStore()
+    store.project = structuredClone(project)
+    store.setProjectDimensions(1080, 1080)
+    vi.mocked(persistProject).mockImplementation(async (value) => JSON.parse(JSON.stringify(value)) as Project)
+
+    await expect(store.saveProjectCopy('Copy')).resolves.toBe(true)
+    const copyId = store.project!.id
+    expect(copyId).not.toBe(project.id)
+    expect(store.isDirty).toBe(false)
+
+    expect(store.undo()).toBe(true)
+    expect(store.project).toMatchObject({ id: copyId, name: 'Copy', width: 1920 })
+  })
 })

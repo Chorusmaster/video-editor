@@ -84,6 +84,14 @@ class ProjectStore:
         self._validate_assets(project)
         return project
 
+    def remove(self, project_id: str) -> None:
+        path = self._path(project_id)
+        with _PROJECT_FILE_LOCK:
+            try:
+                path.unlink()
+            except FileNotFoundError as error:
+                raise ProjectNotFoundError(project_id) from error
+
     def list(self) -> list[ProjectSummary]:
         if not self.projects_directory.exists():
             return []
@@ -92,7 +100,7 @@ class ProjectStore:
             for path in self.projects_directory.glob("*.json")
         ]
         return [
-            ProjectSummary(id=project.id, name=project.name, updated_at=project.updated_at)
+            ProjectSummary.from_project(project)
             for project in sorted(projects, key=lambda item: item.name.casefold())
         ]
 

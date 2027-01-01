@@ -138,3 +138,30 @@ class ProjectSummary(ContractModel):
     id: str
     name: str
     updated_at: StrictInt
+    width: StrictInt
+    height: StrictInt
+    frame_rate: float
+    duration_frames: StrictInt | None = None
+    clip_count: StrictInt
+    cover_asset_id: str | None = None
+
+    @classmethod
+    def from_project(cls, project: ProjectDocument) -> "ProjectSummary":
+        visual_clips = [
+            clip
+            for track in project.tracks
+            if track.type == "video" and track.visible
+            for clip in track.clips
+        ]
+        cover = min(visual_clips, key=lambda clip: clip.start_frame, default=None)
+        return cls(
+            id=project.id,
+            name=project.name,
+            updated_at=project.updated_at,
+            width=project.width,
+            height=project.height,
+            frame_rate=project.frame_rate,
+            duration_frames=project.duration_frames,
+            clip_count=sum(len(track.clips) for track in project.tracks),
+            cover_asset_id=cover.media_id if cover else None,
+        )

@@ -381,6 +381,10 @@ function deselectCanvas() {
 }
 
 function rememberMediaDimensions(clipId: string, width: number, height: number) {
+  // Template refs call this on every render, so writing unchanged dimensions
+  // would schedule another render and recurse until Vue aborts the flush.
+  const known = naturalDimensions.value[clipId];
+  if (known?.width === width && known.height === height) return;
   if (width > 0 && height > 0) {
     naturalDimensions.value = {
       ...naturalDimensions.value,

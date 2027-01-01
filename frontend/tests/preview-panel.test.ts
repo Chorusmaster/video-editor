@@ -351,4 +351,20 @@ describe('preview panel', () => {
     expect(editor.playing).toBe(false)
     wrapper.unmount()
   })
+
+  it('does not re-render endlessly once a video reports its dimensions', async () => {
+    vi.spyOn(HTMLVideoElement.prototype, 'videoWidth', 'get').mockReturnValue(1280)
+    vi.spyOn(HTMLVideoElement.prototype, 'videoHeight', 'get').mockReturnValue(720)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const video = media('video-1', 'video')
+    const { editor, wrapper } = setup([video])
+    editor.addMediaClip(video)
+    await flushPromises()
+    editor.seekToFrame(15)
+    await flushPromises()
+
+    expect(warn).not.toHaveBeenCalled()
+    expect(wrapper.get('footer').text()).toContain('00:00:00:15')
+    wrapper.unmount()
+  })
 })

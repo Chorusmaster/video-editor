@@ -45,11 +45,14 @@ import {
   undoTimelineEdit,
 } from './editor/timeline-history'
 import {
+  deleteProject as removeProject,
   listProjects,
   openProject as fetchProject,
   saveProject as persistProject,
   type ProjectSummary,
 } from '@/features/projects/projects.api'
+
+export const DEFAULT_PROJECT_NAME = 'Untitled project'
 
 export const useEditorStore = defineStore('editor', () => {
   const project = ref<Project | null>(null)
@@ -65,7 +68,10 @@ export const useEditorStore = defineStore('editor', () => {
   const savedSnapshot = ref('')
   const timelineHistory = ref(createTimelineHistory())
   const isDirty = computed(() =>
-    project.value !== null && JSON.stringify(project.value) !== savedSnapshot.value,
+    project.value !== null && projectSnapshot(project.value) !== savedSnapshot.value,
+  )
+  const isPersisted = computed(() =>
+    savedProjects.value.some((saved) => saved.id === project.value?.id),
   )
   const canUndo = computed(() => timelineHistory.value.undoStack.length > 0)
   const canRedo = computed(() => timelineHistory.value.redoStack.length > 0)
@@ -78,7 +84,7 @@ export const useEditorStore = defineStore('editor', () => {
     console.error(message)
   }
 
-  function createProject(name = 'Untitled project') {
+  function createProject(name = DEFAULT_PROJECT_NAME) {
     const now = Date.now()
     project.value = {
       id: crypto.randomUUID(),
@@ -95,7 +101,7 @@ export const useEditorStore = defineStore('editor', () => {
     currentFrame.value = 0
     playing.value = false
     zoom.value = 1
-    savedSnapshot.value = JSON.stringify(project.value)
+    savedSnapshot.value = projectSnapshot(project.value)
     clearTimelineHistory(timelineHistory.value)
     errorMessage.value = ''
   }
@@ -355,7 +361,6 @@ export const useEditorStore = defineStore('editor', () => {
       return false
     }
     const duration = clip.endFrame - clip.startFrame
-    const ignoreId = sourceTrack === destinationTrack ? clipId : undefined
     const resolvedStartFrame = resolveClipStartFrame(
       destinationTrack,
       startFrame,
@@ -363,7 +368,7 @@ export const useEditorStore = defineStore('editor', () => {
       currentFrame.value,
       pixelsPerFrame.value,
       snappingEnabled.value,
-      ignoreId,
+      clipId,
       current.tracks,
     )
 
@@ -539,6 +544,7 @@ export const useEditorStore = defineStore('editor', () => {
     type: TrackType,
     preferredStartFrame: number,
     duration: number,
+    ignoreClipId?: string,
   ): number {
     const current = project.value
     if (!current) return preferredStartFrame
@@ -550,7 +556,7 @@ export const useEditorStore = defineStore('editor', () => {
       currentFrame.value,
       pixelsPerFrame.value,
       snappingEnabled.value,
-      undefined,
+      ignoreClipId,
       current.tracks,
     )
   }
@@ -757,11 +763,23 @@ export const useEditorStore = defineStore('editor', () => {
   }
 
   function restoreProject(snapshot: string) {
+    const restored = JSON.parse(snapshot) as Project
+    // The project's identity is not a timeline edit: undoing must not rename it
+    // or point a saved copy back at the original.
+    if (project.value) {
+      restored.id = project.value.id
+      restored.name = project.value.name
+      restored.createdAt = project.value.createdAt
+    }
+    replaceProject(restored)
+    errorMessage.value = ''
+  }
+
+  function replaceProject(restored: Project) {
     const selected = selectedElement.value
     const selectedId = selected?.type === 'clip' || selected?.type === 'track'
       ? selected.element.id
       : undefined
-    const restored = JSON.parse(snapshot) as Project
     project.value = restored
     if (selected?.type === 'clip' && selectedId) {
       const clip = restored.tracks.flatMap((track) => track.clips)
@@ -771,7 +789,6 @@ export const useEditorStore = defineStore('editor', () => {
       const track = restored.tracks.find((item) => item.id === selectedId)
       selectedElement.value = track ? { type: 'track', element: track } : null
     }
-    errorMessage.value = ''
   }
 
   function seekToFrame(frame: number): boolean {
@@ -798,13 +815,48 @@ export const useEditorStore = defineStore('editor', () => {
       return false
     }
 
+    return persist(current, { ...current, updatedAt: Date.now() })
+  }
+
+  async function saveProjectCopy(name: string): Promise<boolean> {
+    const current = project.value
+    if (!current) {
+      reportError('There is no project to save.')
+      return false
+    }
+    const now = Date.now()
+    return persist(current, {
+      ...current,
+      id: crypto.randomUUID(),
+      name,
+      createdAt: now,
+      updatedAt: now,
+    })
+  }
+
+  async function persist(source: Project, candidate: Project): Promise<boolean> {
+    if (isSaving.value) return false
     isSaving.value = true
     errorMessage.value = ''
-    const candidate = { ...current, updatedAt: Date.now() }
+    const sentId = source.id
+    const sentSnapshot = projectSnapshot(source)
     try {
       const saved = await persistProject(candidate)
-      project.value = saved
-      savedSnapshot.value = JSON.stringify(saved)
+      const live = project.value
+      // The editor stays usable while saving, so keep anything that changed
+      // after the request was sent.
+      if (live?.id === sentId) {
+        if (projectSnapshot(live) === sentSnapshot) {
+          replaceProject(saved)
+        } else {
+          if (saved.id !== sentId) {
+            live.id = saved.id
+            live.name = saved.name
+            live.createdAt = saved.createdAt
+          }
+        }
+        savedSnapshot.value = projectSnapshot(saved)
+      }
       await loadProjects()
       return true
     } catch (error) {
@@ -813,6 +865,19 @@ export const useEditorStore = defineStore('editor', () => {
     } finally {
       isSaving.value = false
     }
+  }
+
+  async function deleteSavedProject(projectId: string): Promise<boolean> {
+    try {
+      await removeProject(projectId)
+    } catch (error) {
+      reportError(`Unable to delete project: ${messageFor(error)}`)
+      return false
+    }
+    // The open project stays in the editor, but no longer has a saved version.
+    if (project.value?.id === projectId) savedSnapshot.value = ''
+    await loadProjects()
+    return true
   }
 
   async function openSavedProject(projectId: string): Promise<boolean> {
@@ -825,7 +890,7 @@ export const useEditorStore = defineStore('editor', () => {
       currentFrame.value = 0
       playing.value = false
       zoom.value = 1
-      savedSnapshot.value = JSON.stringify(opened)
+      savedSnapshot.value = projectSnapshot(opened)
       clearTimelineHistory(timelineHistory.value)
       return true
     } catch (error) {
@@ -851,6 +916,7 @@ export const useEditorStore = defineStore('editor', () => {
     isSaving,
     isLoading,
     isDirty,
+    isPersisted,
     createProject,
     addMediaClip,
     addMediaClipToNewTrack,
@@ -882,9 +948,17 @@ export const useEditorStore = defineStore('editor', () => {
     seekToFrame,
     loadProjects,
     saveCurrentProject,
+    saveProjectCopy,
+    deleteSavedProject,
     openSavedProject,
   }
 })
+
+// `updatedAt` changes on every edit, including undo, so it says nothing about
+// whether the content differs from what was saved.
+function projectSnapshot(project: Project): string {
+  return JSON.stringify({ ...project, updatedAt: 0 })
+}
 
 function touchProject(project: Project) {
   const endFrame = Math.max(
