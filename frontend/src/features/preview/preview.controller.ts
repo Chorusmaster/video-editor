@@ -1,4 +1,4 @@
-import type { Clip, Project, Track, TrackType } from "@/shared/types";
+import type { Clip, MediaFile, Project, Track, TrackType } from "@/shared/types";
 
 export interface ActiveClip {
   track: Track;
@@ -14,12 +14,13 @@ export interface PlaybackStep {
 export function activeClipsAtFrame(
   project: Project | null,
   frame: number,
-  trackType: TrackType,
+  trackTypes: TrackType | readonly TrackType[],
 ): ActiveClip[] {
   if (!project) return [];
+  const types = typeof trackTypes === "string" ? [trackTypes] : trackTypes;
 
   return project.tracks.flatMap((track) => {
-    if (track.type !== trackType || !track.visible) return [];
+    if (!types.includes(track.type) || !track.visible) return [];
     return track.clips
       .filter((clip) => clip.startFrame <= frame && frame < clip.endFrame)
       .map((clip) => ({ track, clip }));
@@ -32,6 +33,11 @@ export function sourceTimeAtFrame(clip: Clip, frame: number, frameRate: number):
   }
   if (frame < clip.startFrame || frame >= clip.endFrame) return null;
   return (clip.sourceOffsetFrame + frame - clip.startFrame) / frameRate;
+}
+
+/** Position inside a media file, which may repeat within its clip. */
+export function repeatedTime(time: number, media: MediaFile): number {
+  return media.loops && media.duration ? time % media.duration : time;
 }
 
 export function projectEndFrame(project: Project | null): number {

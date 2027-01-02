@@ -84,8 +84,10 @@ export function getMediaMetadata(
 }
 
 export function isDuplicate(candidate: MediaFile, existing: MediaFile) {
+  // An animation is an image file that the library keeps as a video.
+  const existingType = existing.loops ? "image" : existing.type;
   if (
-    candidate.type !== existing.type ||
+    candidate.type !== existingType ||
     normalizeName(candidate.name) !== normalizeName(existing.name) ||
     candidate.size === undefined ||
     existing.size === undefined

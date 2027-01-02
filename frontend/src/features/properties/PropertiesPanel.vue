@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Circle, RotateCcw, Settings2, Volume2 } from '@lucide/vue'
+import { Crop, RotateCcw, Settings2, Type, Volume2 } from '@lucide/vue'
 import { useMediaStore } from '@/features/media/stores/media.store'
 import {
   evaluateClipTransform,
@@ -8,17 +8,14 @@ import {
 } from '@/features/preview/clip-properties'
 import { useEditorStore } from '@/shared/stores/editor'
 import type { ClipTransformProperty } from '@/shared/types'
+import CropPanel from './CropPanel.vue'
+import KeyframeControl from './KeyframeControl.vue'
+import TextPanel from './TextPanel.vue'
 
 const editorStore = useEditorStore()
 const mediaStore = useMediaStore()
-const activeTab = ref<'transform' | 'audio'>('transform')
-const keyframing = ref<Record<ClipTransformProperty, boolean>>({
-  positionX: false,
-  positionY: false,
-  scale: false,
-  rotation: false,
-  opacity: false,
-})
+type TabId = 'transform' | 'crop' | 'audio' | 'text'
+const activeTab = ref<TabId>('transform')
 const transformFields: Array<{ property: ClipTransformProperty; label: string }> = [
   { property: 'positionX', label: 'Position X' },
   { property: 'positionY', label: 'Position Y' },
@@ -34,48 +31,51 @@ const selectedMedia = computed(() =>
     ? mediaStore.files.find((media) => media.id === selectedClip.value?.mediaId) ?? null
     : null,
 )
-const selectedMediaType = computed(() => selectedMedia.value?.type ?? null)
+// An animated image has no sound, so it is edited like a still one.
+const selectedMediaType = computed(() =>
+  selectedMedia.value?.loops ? 'image' : selectedMedia.value?.type ?? null,
+)
+const allTabs = {
+  transform: { id: 'transform', label: 'Transform', icon: Settings2 },
+  crop: { id: 'crop', label: 'Crop', icon: Crop },
+  audio: { id: 'audio', label: 'Audio', icon: Volume2 },
+  text: { id: 'text', label: 'Text', icon: Type },
+} as const
 const tabs = computed(() => {
-  if (!selectedClip.value || !selectedMediaType.value) {
-    return [
-      { id: 'transform' as const, label: 'Transform', icon: Settings2 },
-      { id: 'audio' as const, label: 'Audio', icon: Volume2 },
-    ]
-  }
-  return selectedMediaType.value === 'audio'
-    ? [{ id: 'audio' as const, label: 'Audio', icon: Volume2 }]
-    : [{ id: 'transform' as const, label: 'Transform', icon: Settings2 }]
+  const ids: TabId[] = selectedClip.value?.text
+    ? ['text', 'transform']
+    : selectedMediaType.value === 'audio'
+      ? ['audio']
+      : selectedMediaType.value === 'video'
+        ? ['transform', 'crop', 'audio']
+        : selectedMediaType.value === 'image'
+          ? ['transform', 'crop']
+          : ['transform', 'audio']
+  return ids.map((id) => allTabs[id])
 })
 const evaluatedTransform = computed(() =>
   selectedClip.value
     ? evaluateClipTransform(selectedClip.value, editorStore.currentFrame)
     : { ...DEFAULT_CLIP_TRANSFORM },
 )
-const baseTransform = computed(() => ({
-  ...DEFAULT_CLIP_TRANSFORM,
-  ...selectedClip.value?.transform,
-}))
 const volume = computed(() => Math.round((selectedClip.value?.volume ?? 1) * 100))
 
 watch(
   () => [selectedClip.value?.id, selectedMediaType.value] as const,
   () => {
-    keyframing.value = {
-      positionX: false,
-      positionY: false,
-      scale: false,
-      rotation: false,
-      opacity: false,
-    }
-    activeTab.value = selectedMediaType.value === 'audio' ? 'audio' : 'transform'
+    const clip = selectedClip.value
+    const type = selectedMediaType.value
+    if (clip?.text) activeTab.value = 'text'
+    else if (type === 'audio') activeTab.value = 'audio'
+    // Stay put while cropping several clips in a row.
+    else if (clip && type && activeTab.value === 'crop') return
+    else activeTab.value = 'transform'
   },
   { immediate: true },
 )
 
 function propertyValue(property: ClipTransformProperty): number {
-  return keyframing.value[property]
-    ? evaluatedTransform.value[property]
-    : baseTransform.value[property]
+  return Math.round(evaluatedTransform.value[property] * 100) / 100
 }
 
 function updateTransform(property: ClipTransformProperty, event: Event) {
@@ -83,27 +83,9 @@ function updateTransform(property: ClipTransformProperty, event: Event) {
   if (!(input instanceof HTMLInputElement) || !selectedClip.value) return
   const value = Number(input.value)
   if (!Number.isFinite(value)) return
-  const updated = editorStore.setClipProperty(
-    selectedClip.value.id,
-    property,
-    value,
-    keyframing.value[property],
-  )
+  // On an animated property this adds or updates the keyframe at the playhead.
+  const updated = editorStore.setClipProperty(selectedClip.value.id, property, value)
   if (!updated) input.value = String(propertyValue(property))
-}
-
-function toggleKeyframe(property: ClipTransformProperty) {
-  if (!selectedClip.value) return
-  if (!keyframing.value[property]) {
-    const inserted = editorStore.setClipProperty(
-      selectedClip.value.id,
-      property,
-      evaluatedTransform.value[property],
-      true,
-    )
-    if (!inserted) return
-  }
-  keyframing.value[property] = !keyframing.value[property]
 }
 
 function updateVolume(event: Event) {
@@ -137,15 +119,20 @@ function updateVolume(event: Event) {
     </div>
 
     <div class="min-h-0 flex-1 overflow-y-auto">
+      <TextPanel
+        v-if="activeTab === 'text' && selectedClip?.text"
+        :clip-id="selectedClip.id"
+        :text="selectedClip.text"
+      />
       <div
-        v-if="!selectedClip || !selectedMedia"
+        v-else-if="!selectedClip || (!selectedMedia && !selectedClip.text)"
         data-testid="empty-properties"
         class="p-4 text-xs leading-relaxed text-zinc-500"
       >
         Select a clip in the timeline or preview to edit its properties.
       </div>
 
-      <div v-else-if="activeTab === 'transform' && selectedMedia.type !== 'audio'" class="p-3">
+      <div v-else-if="activeTab === 'transform' && selectedMediaType !== 'audio'" class="p-3">
         <div class="mb-3 flex items-center justify-between">
           <span class="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
             Transform
@@ -161,7 +148,7 @@ function updateVolume(event: Event) {
         </div>
 
         <div class="grid grid-cols-2 gap-3">
-          <label v-for="field in transformFields" :key="field.property" class="space-y-1">
+          <div v-for="field in transformFields" :key="field.property" class="space-y-1">
             <span class="text-[11px] text-zinc-500">{{ field.label }}</span>
             <div class="flex items-center gap-1">
               <input
@@ -173,37 +160,21 @@ function updateVolume(event: Event) {
                 class="scheme-dark w-full min-w-0 rounded border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-xs text-zinc-200 outline-none focus:border-emerald-500"
                 @change="updateTransform(field.property, $event)"
               />
-              <button
-                :aria-label="`Keyframe ${field.label}`"
-                :aria-pressed="keyframing[field.property]"
-                :title="keyframing[field.property] ? 'Stop keyframing' : 'Keyframe at playhead'"
-                class="flex size-7 shrink-0 items-center justify-center rounded text-zinc-600 hover:bg-zinc-800 hover:text-emerald-300"
-                @click="toggleKeyframe(field.property)"
-              >
-                <Circle :size="13" :fill="keyframing[field.property] ? 'currentColor' : 'none'" />
-              </button>
+              <KeyframeControl :clip="selectedClip" :property="field.property" :label="field.label" />
             </div>
-          </label>
+          </div>
         </div>
 
         <div class="my-6 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
           Appearance
         </div>
 
-        <label class="block space-y-1">
+        <div class="space-y-1">
           <div class="flex items-center justify-between">
             <span class="text-[11px] text-zinc-500">Opacity</span>
             <div class="flex items-center gap-1">
               <span class="text-[11px] text-zinc-500">{{ Math.round(propertyValue('opacity')) }}%</span>
-              <button
-                aria-label="Keyframe Opacity"
-                :aria-pressed="keyframing.opacity"
-                :title="keyframing.opacity ? 'Stop keyframing' : 'Keyframe at playhead'"
-                class="flex size-7 items-center justify-center rounded text-zinc-600 hover:bg-zinc-800 hover:text-emerald-300"
-                @click="toggleKeyframe('opacity')"
-              >
-                <Circle :size="13" :fill="keyframing.opacity ? 'currentColor' : 'none'" />
-              </button>
+              <KeyframeControl :clip="selectedClip" property="opacity" label="Opacity" />
             </div>
           </div>
           <input
@@ -215,10 +186,16 @@ function updateVolume(event: Event) {
             class="w-full accent-emerald-500"
             @change="updateTransform('opacity', $event)"
           />
-        </label>
+        </div>
       </div>
 
-      <div v-else-if="activeTab === 'audio' && selectedMedia.type === 'audio'" class="space-y-4 p-3">
+      <CropPanel
+        v-else-if="activeTab === 'crop' && selectedMedia && selectedMedia.type !== 'audio'"
+        :clip="selectedClip"
+        :media="selectedMedia"
+      />
+
+      <div v-else-if="activeTab === 'audio' && (selectedMediaType === 'audio' || selectedMediaType === 'video')" class="space-y-4 p-3">
         <label class="block space-y-2">
           <div class="flex justify-between">
             <span class="text-[11px] text-zinc-500">Volume</span>

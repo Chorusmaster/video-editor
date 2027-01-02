@@ -495,7 +495,7 @@ describe('timeline panel', () => {
     editor.addMediaClip(createMedia('video-1', 'video', 2))
     const videoTrack = editor.project?.tracks[0]
     editor.addMediaClip(createMedia('audio-1', 'audio', 2))
-    const audioTrack = editor.project?.tracks[1]
+    const audioTrack = editor.project?.tracks.find((track) => track.type === 'audio')
     await flushPromises()
     expect(videoTrack).toBeDefined()
     expect(audioTrack).toBeDefined()
@@ -531,8 +531,8 @@ describe('timeline panel', () => {
     const nativeDragImage = dataTransfer.setDragImage.mock.calls[0]?.[0] as HTMLCanvasElement
     expect(document.body.contains(nativeDragImage)).toBe(false)
     expect(editor.project?.tracks.map((track) => track.id)).toEqual([
-      audioTrack?.id,
       videoTrack?.id,
+      audioTrack?.id,
     ])
     await wrapper.get('[aria-label="Hide Picture"]').trigger('click')
     expect(wrapper.get(`[data-testid="track-state-overlay-${videoTrack!.id}"]`)
@@ -548,10 +548,10 @@ describe('timeline panel', () => {
       .attributes('data-state')).toBe('locked-hidden')
     expect(wrapper.get(`[data-testid="track-state-overlay-${videoTrack!.id}"]`)
       .classes()).toContain('bg-zinc-950/60')
-    expect(wrapper.get('[aria-label="Unlock Picture"] svg').exists()).toBe(true)
-    expect(wrapper.get('[aria-label="Show Picture"] svg').exists()).toBe(true)
+    expect(wrapper.find('[aria-label="Unlock Picture"] svg').exists()).toBe(true)
+    expect(wrapper.find('[aria-label="Show Picture"] svg').exists()).toBe(true)
     expect(wrapper.find('[aria-label="Rename Picture"]').exists()).toBe(false)
-    expect(wrapper.get('[aria-label="Undo"] svg').exists()).toBe(true)
+    expect(wrapper.find('[aria-label="Undo"] svg').exists()).toBe(true)
 
     editor.selectedElement = { type: 'clip', element: videoTrack!.clips[0]! }
     await flushPromises()
@@ -717,6 +717,92 @@ describe('timeline panel', () => {
     clearTimelineDrag()
     await flushPromises()
     expect(wrapper.find('[data-testid="timeline-drag-ghost"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('lists the front track first and drops a dragged track above or below', async () => {
+    const image = createMedia('image-1', 'image')
+    const { editor, wrapper } = setup(image)
+    editor.addMediaClip(image)
+    editor.addMediaClipToNewTrack(image, 0)
+    await flushPromises()
+    const [back, front] = editor.project!.tracks.map((track) => track.id)
+    const rows = () => wrapper.findAll('[data-testid^="timeline-track-row-"]')
+      .map((row) => row.attributes('data-testid')!.replace('timeline-track-row-', ''))
+    expect(rows()).toEqual([front, back])
+
+    const drop = new Event('drop', { bubbles: true, cancelable: true })
+    Object.defineProperties(drop, {
+      clientY: { value: 40 },
+      dataTransfer: { value: { getData: () => front } },
+    })
+    wrapper.get(`[data-testid="timeline-track-row-${back}"]`).element.dispatchEvent(drop)
+    await flushPromises()
+    expect(rows()).toEqual([back, front])
+    wrapper.unmount()
+  })
+
+  it('shows keyframes on the clip, seeks to a picked one, and moves it by dragging', async () => {
+    const image = createMedia('image-1', 'image')
+    const { editor, wrapper } = setup(image)
+    const clip = editor.addMediaClip(image, undefined, 30)!
+    editor.seekToFrame(60)
+    editor.setClipProperty(clip.id, 'scale', 50, true)
+    editor.setClipProperty(clip.id, 'opacity', 50, true)
+    editor.seekToFrame(0)
+    await flushPromises()
+
+    const markers = wrapper.findAll('[data-testid="timeline-keyframe"]')
+    expect(markers.map((marker) => marker.attributes('data-frame'))).toEqual(['30'])
+    const pointer = (type: string, clientX: number) => {
+      const event = new Event(type, { bubbles: true, cancelable: true })
+      Object.defineProperties(event, { clientX: { value: clientX }, button: { value: 0 } })
+      return event
+    }
+    markers[0]!.element.dispatchEvent(pointer('pointerdown', 100))
+    expect(editor.currentFrame).toBe(60)
+    window.dispatchEvent(pointer('pointermove', 120))
+    window.dispatchEvent(pointer('pointerup', 120))
+
+    expect(clip.keyframes?.scale).toEqual([{ frame: 40, value: 50 }])
+    expect(clip.keyframes?.opacity).toEqual([{ frame: 40, value: 50 }])
+    expect(clip.startFrame).toBe(30)
+    expect(editor.deleteSelection()).toBe(true)
+    expect(clip.keyframes?.scale).toEqual([])
+    expect(editor.project?.tracks).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('cuts the clip under the preview axis instead of the one at the playhead', async () => {
+    const image = createMedia('image-1', 'image')
+    const { editor, wrapper } = setup(image)
+    const first = editor.addMediaClip(image)!
+    const second = editor.addMediaClipToNewTrack(image, 0)!
+    editor.selectClip(first.id)
+    editor.seekToFrame(30)
+    editor.setPreviewAxisEnabled(true)
+    await flushPromises()
+
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      callback(0)
+      return 0
+    })
+    const move = new Event('pointermove', { bubbles: true })
+    Object.defineProperty(move, 'clientX', { value: 256 + 120 })
+    wrapper.get(`[data-clip-id="${second.id}"]`).element.dispatchEvent(move)
+    await flushPromises()
+
+    expect(editor.previewFrame).toBe(60)
+    expect(wrapper.find('[data-testid="timeline-preview-axis"]').exists()).toBe(true)
+    expect(editor.splitSelectedClip()).toBe(true)
+    expect(editor.project?.tracks.map((track) => track.clips.map((clip) => clip.endFrame)))
+      .toEqual([[150], [60, 150]])
+
+    await wrapper.get('[data-testid="timeline-viewport"]').trigger('pointerleave')
+    expect(editor.previewFrame).toBe(30)
+    expect(wrapper.find('[data-testid="timeline-preview-axis"]').exists()).toBe(false)
+    editor.setPreviewAxisEnabled(false)
+    vi.unstubAllGlobals()
     wrapper.unmount()
   })
 })

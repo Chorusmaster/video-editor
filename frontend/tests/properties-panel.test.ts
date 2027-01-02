@@ -1,3 +1,5 @@
+import { applyTextCase } from '@/features/text/text-case'
+import { DEFAULT_TEXT } from '@/features/text/text-presets'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -64,5 +66,52 @@ describe('properties panel', () => {
     await audio.wrapper.get('input[aria-label="Volume"]').setValue('40')
     expect(audio.clip.volume).toBe(0.4)
     audio.wrapper.unmount()
+  })
+
+  it('adds a keyframe with the new value when an animated property changes elsewhere', async () => {
+    const { editor, clip, wrapper } = setup('image')
+    await wrapper.get('button[aria-label="Keyframe Scale (%)"]').trigger('click')
+    editor.seekToFrame(30)
+    await flushPromises()
+    await wrapper.get('input[aria-label="Scale (%)"]').setValue('150')
+    expect(clip.keyframes?.scale).toEqual([{ frame: 0, value: 100 }, { frame: 30, value: 150 }])
+
+    await wrapper.get('button[aria-label="Previous Scale (%) keyframe"]').trigger('click')
+    expect(editor.currentFrame).toBe(0)
+    await wrapper.get('button[aria-label="Keyframe Scale (%)"]').trigger('click')
+    expect(clip.keyframes?.scale).toEqual([{ frame: 30, value: 150 }])
+    wrapper.unmount()
+  })
+
+  it('edits text as a single undo step and offers it only for text clips', async () => {
+    const { editor, wrapper } = setup('image')
+    expect(wrapper.find('button[aria-label="Text"]').exists()).toBe(false)
+    editor.addTextClip({ ...DEFAULT_TEXT, content: 'Title' })
+    await flushPromises()
+    expect(editor.project?.tracks.map((track) => track.type)).toEqual(['video', 'text'])
+
+    const field = wrapper.get('textarea[aria-label="Text content"]')
+    for (const value of ['H', 'He', 'Hey']) await field.setValue(value)
+    expect(editor.project?.tracks[1]?.clips[0]?.text?.content).toBe('Hey')
+    editor.undo()
+    expect(editor.project?.tracks[1]?.clips[0]?.text?.content).toBe('Title')
+
+    await wrapper.get('button[aria-label="Uppercase"]').trigger('click')
+    const text = editor.project!.tracks[1]!.clips[0]!.text!
+    expect(text.content).toBe('Title')
+    expect(applyTextCase(text)).toBe('TITLE')
+    wrapper.unmount()
+  })
+
+  it('crops from the crop tab', async () => {
+    const { clip, wrapper } = setup('image')
+    await wrapper.get('button[aria-label="Crop"]').trigger('click')
+    await wrapper.get('input[aria-label="Crop left"]').setValue('25')
+    expect(clip.crop).toEqual({ left: 25, top: 0, right: 0, bottom: 0 })
+    await wrapper.get('input[aria-label="Crop right"]').setValue('90')
+    expect(clip.crop?.right).toBe(0)
+    await wrapper.get('button[aria-label="Reset crop"]').trigger('click')
+    expect(clip.crop).toBeUndefined()
+    wrapper.unmount()
   })
 })

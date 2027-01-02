@@ -11,9 +11,10 @@ export interface SplitClips {
 
 export function durationFramesForMedia(media: MediaFile, frameRate: number): number {
   if (media.type === 'image') return Math.round(5 * frameRate)
-  return typeof media.duration === 'number' && Number.isFinite(media.duration)
-    ? Math.round(media.duration * frameRate)
-    : 0
+  if (typeof media.duration !== 'number' || !Number.isFinite(media.duration)) return 0
+  // Short animations repeat until the clip is long enough to work with.
+  const repeats = media.loops && media.duration > 0 ? Math.ceil(3 / media.duration) : 1
+  return Math.round(media.duration * repeats * frameRate)
 }
 
 export function canPlace(
@@ -140,7 +141,15 @@ export function duplicateClipAt(clip: Clip, id: string, startFrame: number): Cli
     endFrame: startFrame + duration,
     ...(clip.transform ? { transform: { ...clip.transform } } : {}),
     ...(clip.keyframes ? { keyframes: cloneClipKeyframes(clip.keyframes) } : {}),
+    ...cloneClipContent(clip),
     effects: clip.effects.map((effect) => ({ ...effect })),
+  }
+}
+
+function cloneClipContent(clip: Clip): Partial<Clip> {
+  return {
+    ...(clip.text ? { text: { ...clip.text } } : {}),
+    ...(clip.crop ? { crop: { ...clip.crop } } : {}),
   }
 }
 
@@ -193,6 +202,7 @@ function createClipSegment(
     sourceOffsetFrame: clip.sourceOffsetFrame + fromOffset,
     transform,
     keyframes,
+    ...cloneClipContent(clip),
     effects: clip.effects.map((effect) => ({ ...effect })),
   }
 }
@@ -239,13 +249,34 @@ export function removeEmptyTracks(project: Project): void {
   project.tracks = project.tracks.filter((track) => track.clips.length > 0)
 }
 
+/** Takes every clip of a media file out of a project. */
+export function removeMediaFromProject(project: Project, mediaId: string): void {
+  for (const track of project.tracks) {
+    track.clips = track.clips.filter((clip) => clip.mediaId !== mediaId)
+  }
+  removeEmptyTracks(project)
+  reconcileProjectMedia(project)
+  const endFrame = Math.max(0, ...project.tracks.flatMap((track) =>
+    track.clips.map((clip) => clip.endFrame)))
+  project.durationFrames = endFrame || undefined
+}
+
 export function reconcileProjectMedia(project: Project): void {
-  const usedIds = new Set(project.tracks.flatMap((track) => track.clips.map((clip) => clip.mediaId)))
+  const usedIds = new Set(project.tracks.flatMap((track) => track.clips.flatMap((clip) => clip.mediaId ?? [])))
   const existing = project.media.filter((reference) => usedIds.delete(reference.assetId))
   project.media = [
     ...existing,
     ...[...usedIds].map((assetId) => ({ assetId })),
   ]
+}
+
+/**
+ * Later tracks are closer to the viewer and shown higher in the timeline, so a
+ * new picture goes on top of the others and new sound goes underneath.
+ */
+export function insertTrack(project: Project, track: Track): void {
+  if (track.type === 'audio') project.tracks.unshift(track)
+  else project.tracks.push(track)
 }
 
 export function createTrack(project: Project, type: TrackType, id: string): Track {

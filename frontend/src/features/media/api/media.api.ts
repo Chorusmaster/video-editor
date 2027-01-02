@@ -32,6 +32,7 @@ function parseMediaFile(value: unknown): MediaFile {
     ...(typeof value.duration === 'number' ? { duration: value.duration } : {}),
     ...(typeof value.width === 'number' ? { width: value.width } : {}),
     ...(typeof value.height === 'number' ? { height: value.height } : {}),
+    ...(value.loops === true ? { loops: true } : {}),
   }
 }
 
@@ -67,9 +68,42 @@ export async function uploadMedia(file: File): Promise<MediaFile> {
   return normalizeAsset(parseMediaFile(payload))
 }
 
-export async function deleteMedia(assetId: string): Promise<void> {
-  const response = await fetch(apiUrl(`/api/assets/${encodeURIComponent(assetId)}`), {
-    method: 'DELETE',
+export interface MediaUsage {
+  projectId: string
+  projectName: string
+  clipCount: number
+}
+
+/** Saved projects with clips that use a media file. */
+export async function getMediaUsage(assetId: string): Promise<MediaUsage[]> {
+  const response = await fetch(apiUrl(`/api/assets/${encodeURIComponent(assetId)}/usage`))
+  if (!response.ok) throw new Error(await readApiError(response))
+  const payload: unknown = await response.json()
+  if (!Array.isArray(payload)) throw new Error('The media service returned invalid usage data.')
+  return payload.map((item: unknown) => {
+    if (
+      !isRecord(item)
+      || typeof item.projectId !== 'string'
+      || typeof item.projectName !== 'string'
+      || typeof item.clipCount !== 'number'
+    ) {
+      throw new Error('The media service returned invalid usage data.')
+    }
+    return { projectId: item.projectId, projectName: item.projectName, clipCount: item.clipCount }
   })
+}
+
+/** Peak levels of the sound, one byte for every 1/100 s. */
+export async function getMediaWaveform(assetId: string): Promise<Uint8Array> {
+  const response = await fetch(apiUrl(`/api/assets/${encodeURIComponent(assetId)}/waveform`))
+  if (!response.ok) throw new Error(await readApiError(response))
+  return new Uint8Array(await response.arrayBuffer())
+}
+
+/** With `removeClips`, clips in saved projects that use the file go with it. */
+export async function deleteMedia(assetId: string, removeClips = false): Promise<void> {
+  const url = apiUrl(`/api/assets/${encodeURIComponent(assetId)}`)
+  if (removeClips) url.searchParams.set('removeClips', 'true')
+  const response = await fetch(url, { method: 'DELETE' })
   if (!response.ok) throw new Error(await readApiError(response))
 }

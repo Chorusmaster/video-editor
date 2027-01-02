@@ -1,5 +1,6 @@
 import type {
   Clip,
+  ClipCrop,
   ClipKeyframe,
   ClipTransform,
   ClipTransformKeyframes,
@@ -32,7 +33,7 @@ export function evaluateClipProperty(
   const baseValue = clip.transform?.[property] ?? DEFAULT_CLIP_TRANSFORM[property]
   const keyframes = clip.keyframes?.[property] ?? []
   if (!Number.isFinite(frameOffset) || keyframes.length === 0) return baseValue
-  if (frameOffset < keyframes[0]!.frame) return baseValue
+  if (frameOffset < keyframes[0]!.frame) return keyframes[0]!.value
 
   let previous = keyframes[0]!
   if (frameOffset === previous.frame) return previous.value
@@ -106,6 +107,53 @@ export function insertClipKeyframe(
   next.sort((left, right) => left.frame - right.frame)
   keyframes[property] = next
   return keyframes
+}
+
+/** Clip-relative frames that hold at least one keyframe, in order. */
+export function keyframeFrames(clip: Clip): number[] {
+  const frames = new Set<number>()
+  for (const keyframes of Object.values(clip.keyframes ?? {})) {
+    for (const keyframe of keyframes) frames.add(keyframe.frame)
+  }
+  return [...frames].sort((left, right) => left - right)
+}
+
+/** Removes a keyframe; the last one leaves its value behind as the base value. */
+export function removeClipKeyframe(
+  clip: Clip,
+  property: ClipTransformProperty,
+  frame: number,
+): Pick<Clip, 'transform' | 'keyframes'> {
+  const keyframes = cloneClipKeyframes(clip.keyframes)
+  const removed = keyframes[property].find((keyframe) => keyframe.frame === frame)
+  keyframes[property] = keyframes[property].filter((keyframe) => keyframe.frame !== frame)
+  const transform = { ...DEFAULT_CLIP_TRANSFORM, ...clip.transform }
+  if (removed && keyframes[property].length === 0) transform[property] = removed.value
+  return { transform, keyframes }
+}
+
+/** Moves every keyframe at one frame to another, replacing what was there. */
+export function moveClipKeyframes(clip: Clip, from: number, to: number): ClipTransformKeyframes {
+  const keyframes = cloneClipKeyframes(clip.keyframes)
+  for (const property of Object.keys(keyframes) as ClipTransformProperty[]) {
+    const moved = keyframes[property].find((keyframe) => keyframe.frame === from)
+    if (!moved) continue
+    keyframes[property] = [
+      ...keyframes[property].filter((keyframe) =>
+        keyframe.frame !== from && keyframe.frame !== to),
+      { frame: to, value: moved.value },
+    ].sort((left, right) => left.frame - right.frame)
+  }
+  return keyframes
+}
+
+export const MIN_CROP_SIZE = 1
+
+export function isValidClipCrop(crop: ClipCrop): boolean {
+  return [crop.left, crop.top, crop.right, crop.bottom]
+    .every((side) => Number.isFinite(side) && side >= 0)
+    && crop.left + crop.right <= 100 - MIN_CROP_SIZE
+    && crop.top + crop.bottom <= 100 - MIN_CROP_SIZE
 }
 
 export function cloneClipKeyframes(

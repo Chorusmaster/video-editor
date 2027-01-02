@@ -128,7 +128,7 @@ describe('preview panel', () => {
     await flushPromises()
     expect(editor.currentFrame).toBe(30)
     expect(editor.playing).toBe(false)
-    expect(wrapper.get('[aria-label="Play"]').exists()).toBe(true)
+    expect(wrapper.find('[aria-label="Play"]').exists()).toBe(true)
     expect(wrapper.get('footer').text()).toContain('00:00:01:00')
     wrapper.unmount()
   })
@@ -365,6 +365,56 @@ describe('preview panel', () => {
 
     expect(warn).not.toHaveBeenCalled()
     expect(wrapper.get('footer').text()).toContain('00:00:00:15')
+    wrapper.unmount()
+  })
+
+  it('snaps a dragged clip to the frame edge and rotation to round angles with Ctrl', async () => {
+    const image = { ...media('still-1', 'image'), width: 1920, height: 1080 }
+    const { editor, wrapper } = setup([image])
+    const clip = editor.addMediaClip(image)!
+    editor.setClipProperty(clip.id, 'scale', 50)
+    await flushPromises()
+
+    const layer = wrapper.get(`[data-testid="visual-layer-${clip.id}"]`).element
+    layer.dispatchEvent(pointerEvent('pointerdown', 960, 540))
+    window.dispatchEvent(pointerEvent('pointermove', 960 - 475, 600))
+    await flushPromises()
+    expect(wrapper.find('[data-testid="snap-guide-x"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="snap-guide-y"]').exists()).toBe(false)
+    window.dispatchEvent(pointerEvent('pointerup', 960 - 475, 600))
+    await flushPromises()
+    expect(clip.transform).toMatchObject({ positionX: -480, positionY: 60 })
+    expect(wrapper.find('[data-testid="snap-guide-x"]').exists()).toBe(false)
+
+    editor.setClipProperty(clip.id, 'positionX', 0)
+    editor.setClipProperty(clip.id, 'positionY', 0)
+    await flushPromises()
+    wrapper.get('[aria-label="Rotate selected clip"]').element
+      .dispatchEvent(pointerEvent('pointerdown', 960, 200))
+    const move = pointerEvent('pointermove', 1300, 560)
+    Object.defineProperty(move, 'ctrlKey', { value: true })
+    window.dispatchEvent(move)
+    window.dispatchEvent(pointerEvent('pointerup', 1300, 560))
+    expect(clip.transform?.rotation).toBe(90)
+    wrapper.unmount()
+  })
+
+  it('renders text and applies a crop to the picture', async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+    const image = { ...media('still-1', 'image'), width: 1000, height: 1000 }
+    const { editor, wrapper } = setup([image])
+    const clip = editor.addMediaClip(image)!
+    editor.setClipCrop(clip.id, { left: 50, top: 0, right: 0, bottom: 0 })
+    editor.addTextClip({
+      content: 'Hello', fontFamily: 'Arial', fontSize: 50, bold: false, italic: false,
+      align: 'center', color: '#ffffff', strokeColor: '#000000', strokeWidth: 0,
+    })
+    await flushPromises()
+
+    expect(wrapper.get(`[data-testid="visual-layer-${clip.id}"]`).attributes('style'))
+      .toContain('width: 540px; height: 1080px')
+    expect(wrapper.get('img').attributes('style')).toContain('left: -100%; top: 0%; width: 200%')
+    expect(wrapper.find('canvas[aria-label="Hello"]').exists()).toBe(true)
     wrapper.unmount()
   })
 })

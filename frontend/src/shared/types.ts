@@ -10,6 +10,8 @@ export interface MediaFile {
   duration?: number;
   width?: number;
   height?: number;
+  /** Converted from an animated image: repeats for as long as its clip lasts. */
+  loops?: boolean;
 }
 
 export interface ProjectMediaReference {
@@ -43,7 +45,10 @@ export interface Track {
 
 export interface Clip {
   id: string
-  mediaId: string
+  /** Absent on text clips. */
+  mediaId?: string
+  text?: TextContent
+  crop?: ClipCrop
   startFrame: number
   endFrame: number
   sourceOffsetFrame: number
@@ -51,6 +56,30 @@ export interface Clip {
   transform?: ClipTransform
   keyframes?: ClipTransformKeyframes
   effects: Effect[]
+}
+
+/** Percentages cut from each side of the source picture. */
+export interface ClipCrop {
+  left: number
+  top: number
+  right: number
+  bottom: number
+}
+
+export interface TextContent {
+  content: string
+  fontFamily: string
+  /** Project pixels at 100% scale. */
+  fontSize: number
+  bold: boolean
+  italic: boolean
+  align: 'left' | 'center' | 'right'
+  /** How the typed text is shown; missing means as typed. */
+  textCase?: 'mixed' | 'upper' | 'lower'
+  color: string
+  strokeColor: string
+  strokeWidth: number
+  backgroundColor?: string
 }
 
 export interface ClipTransform {

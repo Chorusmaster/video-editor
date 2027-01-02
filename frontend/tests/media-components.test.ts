@@ -1,10 +1,10 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import MediaLibrary from '@/features/media/components/MediaLibrary.vue'
 import MediaPanel from '@/features/media/components/MediaPanel.vue'
-import { deleteMedia, listMedia, uploadMedia } from '@/features/media/api/media.api'
+import { deleteMedia, getMediaUsage, listMedia, uploadMedia } from '@/features/media/api/media.api'
 import { getMediaMetadata } from '@/features/media/utils/media.utils'
 import { useMediaStore } from '@/features/media/stores/media.store'
 import { useEditorStore } from '@/shared/stores/editor'
@@ -16,6 +16,7 @@ import {
 
 vi.mock('@/features/media/api/media.api', () => ({
   deleteMedia: vi.fn(),
+  getMediaUsage: vi.fn(),
   listMedia: vi.fn(),
   uploadMedia: vi.fn(),
 }))
@@ -27,6 +28,8 @@ vi.mock('@/features/media/utils/media.utils', async (importOriginal) => {
     getMediaMetadata: vi.fn(),
   }
 })
+
+const page = new DOMWrapper(document.body)
 
 const image: MediaFile = {
   id: 'image-1',
@@ -55,6 +58,7 @@ beforeEach(() => {
   setActivePinia(createPinia())
   vi.clearAllMocks()
   vi.mocked(deleteMedia).mockResolvedValue()
+  vi.mocked(getMediaUsage).mockResolvedValue([])
   vi.mocked(listMedia).mockResolvedValue([])
   vi.mocked(getMediaMetadata).mockResolvedValue({ duration: 2, width: 320, height: 180 })
   vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:local')
@@ -68,7 +72,7 @@ describe('media library presentation', () => {
     const store = useMediaStore()
     store.files = [image, video, audio]
     const wrapper = mount(MediaLibrary, { global: { plugins: [pinia] } })
-    const cards = wrapper.findAll('.grid > button')
+    const cards = wrapper.findAll('.grid button[draggable]')
 
     expect(cards).toHaveLength(3)
     expect(cards[0]?.find('img').attributes('src')).toBe(image.src)
@@ -92,7 +96,7 @@ describe('media library presentation', () => {
     const dragstart = new Event('dragstart', { bubbles: true })
     Object.defineProperty(dragstart, 'dataTransfer', { value: dataTransfer })
 
-    wrapper.get('.grid > button').element.dispatchEvent(dragstart)
+    wrapper.get('.grid button[draggable]').element.dispatchEvent(dragstart)
 
     expect(dataTransfer.setData).toHaveBeenCalledWith(
       'application/x-video-editor-media',
@@ -104,7 +108,7 @@ describe('media library presentation', () => {
     expect(nativeDragImage.height).toBe(1)
     expect(document.body.contains(nativeDragImage)).toBe(true)
     expect(activeTimelineDrag.value).toEqual({ kind: 'media', mediaId: image.id })
-    wrapper.get('.grid > button').element.dispatchEvent(new Event('dragend', { bubbles: true }))
+    wrapper.get('.grid button[draggable]').element.dispatchEvent(new Event('dragend', { bubbles: true }))
     expect(activeTimelineDrag.value).toBeNull()
     expect(document.body.contains(nativeDragImage)).toBe(false)
     wrapper.unmount()
@@ -125,7 +129,7 @@ describe('media import feedback', () => {
 
     const wrapper = mount(MediaPanel, { global: { plugins: [pinia] } })
     await flushPromises()
-    await wrapper.get('.grid > button').trigger('click')
+    await wrapper.get('.grid button[draggable]').trigger('click')
 
     expect(editor.selectedElement).toBeNull()
     wrapper.unmount()
@@ -167,17 +171,24 @@ describe('media import feedback', () => {
     const store = useMediaStore()
     store.files = [image]
     const wrapper = mount(MediaLibrary, { global: { plugins: [pinia] } })
-    const card = wrapper.get('.grid > button')
+    const card = wrapper.get('.grid button[draggable]')
 
     await card.trigger('click')
     await card.trigger('keydown', { key: 'Delete' })
     await flushPromises()
 
-    expect(deleteMedia).toHaveBeenCalledWith(image.id)
+    expect(deleteMedia).not.toHaveBeenCalled()
+    expect(page.find('[data-testid="media-usage"]').exists()).toBe(false)
+    await page.findAll('button').find((button) => button.text() === 'Delete')!.trigger('click')
+    await flushPromises()
+
+    expect(deleteMedia).toHaveBeenCalledWith(image.id, true)
     expect(store.files).toHaveLength(0)
+    expect(page.find('[role="dialog"]').exists()).toBe(false)
+    wrapper.unmount()
   })
 
-  it('keeps a selected asset when Backspace would remove an in-use clip', async () => {
+  it('lists where media is used and removes its clips only when confirmed', async () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     const store = useMediaStore()
@@ -209,17 +220,40 @@ describe('media import feedback', () => {
       updatedAt: 1,
     }
     const wrapper = mount(MediaLibrary, { global: { plugins: [pinia] } })
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const card = wrapper.get('.grid > button')
+    vi.mocked(getMediaUsage).mockResolvedValue([
+      { projectId: 'project-1', projectName: 'Project', clipCount: 5 },
+      { projectId: 'project-2', projectName: 'Trailer', clipCount: 2 },
+    ])
 
-    await card.trigger('click')
-    await card.trigger('keydown', { key: 'Backspace' })
+    await wrapper.get('[aria-label="Delete still.png"]').trigger('click')
     await flushPromises()
 
+    const rows = page.findAll('[data-testid="media-usage"] li').map((row) => row.text())
+    expect(rows).toEqual(['This project1 clip', 'Trailer2 clips'])
+    await page.findAll('button').find((button) => button.text() === 'Cancel')!.trigger('click')
     expect(deleteMedia).not.toHaveBeenCalled()
     expect(store.files).toHaveLength(1)
-    expect(store.errorMessage).toContain('used by a project clip')
-    expect(consoleError).toHaveBeenCalledWith('This media is used by a project clip and cannot be removed.')
-    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+
+    await wrapper.get('[aria-label="Delete still.png"]').trigger('click')
+    await flushPromises()
+    await page.findAll('button').find((button) => button.text() === 'Delete with clips')!.trigger('click')
+    await flushPromises()
+    expect(deleteMedia).toHaveBeenCalledWith(image.id, true)
+    expect(useEditorStore().project?.tracks).toEqual([])
+    expect(useEditorStore().project?.media).toEqual([])
+    wrapper.unmount()
+  })
+
+  it('adds text from the text tab and keeps the new clip selected', async () => {
+    const editor = useEditorStore()
+    editor.createProject()
+    const wrapper = mount(MediaPanel)
+    await flushPromises()
+    await wrapper.get('button[aria-label="Text"]').trigger('click')
+    await wrapper.get('button[aria-label="Add Title"]').trigger('click')
+
+    expect(editor.project?.tracks.map((track) => track.type)).toEqual(['text'])
+    expect(editor.selectedElement?.type).toBe('clip')
+    wrapper.unmount()
   })
 })

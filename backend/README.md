@@ -8,6 +8,14 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 ```
 
+Exporting video, importing animated GIF and WebP files, and drawing waveforms also need [FFmpeg](https://ffmpeg.org/) 6 or newer (`ffmpeg` and `ffprobe`) on `PATH`. On Windows:
+
+```powershell
+winget install Gyan.FFmpeg
+```
+
+Open a new terminal afterwards. If FFmpeg is somewhere else, set `VIDEO_EDITOR_FFMPEG` and `VIDEO_EDITOR_FFPROBE` to the full paths of the two programs.
+
 Start the API:
 
 ```powershell
@@ -34,6 +42,13 @@ Available operations:
 - `GET /api/projects` lists saved projects.
 - `PUT /api/projects/{project_id}` validates and saves project JSON.
 - `GET /api/projects/{project_id}` validates and opens a project.
+- `GET /api/assets/{asset_id}/usage` lists the saved projects that use an asset.
+- `GET /api/assets/{asset_id}/waveform` returns one byte with the peak level for every 1/100 s of sound.
+- `POST /api/fonts`, `GET /api/fonts`, and `GET /api/fonts/{font_id}/content` store the fonts people upload.
+- `POST /api/renders` starts exporting a project to MP4; exports run one at a time.
+- `GET /api/renders/{render_id}` reports the status and progress of an export.
+- `GET /api/renders/{render_id}/file` downloads a finished export. Files are kept under `renders/` for a day or until the server restarts.
+- `DELETE /api/renders/{render_id}` cancels an export.
 - `DELETE /api/projects/{project_id}` deletes a saved project; its media assets are kept.
 
 Run backend tests from `backend`:

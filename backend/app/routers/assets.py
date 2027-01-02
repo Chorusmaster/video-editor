@@ -2,30 +2,34 @@ import re
 from collections.abc import Iterator
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, UploadFile
 from fastapi.responses import Response, StreamingResponse
 
-from app.models import MediaAsset
+from app.media_processing import MediaProcessingError
+from app.models import AssetUsage, MediaAsset
 from app.dependencies import get_asset_store, get_project_store
 from app.project_store import AssetInUseError, ProjectStore
+from app.rendering.tools import FfmpegUnavailableError
 from app.storage import AssetNotFoundError, AssetStore, InvalidMediaError
 
 router = APIRouter(prefix="/api/assets", tags=["assets"])
 BYTE_RANGE = re.compile(r"bytes=(\d*)-(\d*)")
 
 
-@router.post("", response_model=MediaAsset, status_code=201)
+@router.post("", response_model=MediaAsset, response_model_exclude_none=True, status_code=201)
 def upload_asset(
     file: UploadFile = File(...),
     store: AssetStore = Depends(get_asset_store),
 ) -> MediaAsset:
     try:
         return store.add(file.filename or "", file.file)
-    except InvalidMediaError as error:
+    except (InvalidMediaError, MediaProcessingError) as error:
         raise HTTPException(status_code=415, detail=str(error)) from error
+    except FfmpegUnavailableError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
 
 
-@router.get("", response_model=list[MediaAsset])
+@router.get("", response_model=list[MediaAsset], response_model_exclude_none=True)
 def list_assets(store: AssetStore = Depends(get_asset_store)) -> list[MediaAsset]:
     return store.list()
 
@@ -33,15 +37,42 @@ def list_assets(store: AssetStore = Depends(get_asset_store)) -> list[MediaAsset
 @router.delete("/{asset_id}", status_code=204)
 def delete_asset(
     asset_id: str,
+    remove_clips: bool = Query(default=False, alias="removeClips"),
     store: ProjectStore = Depends(get_project_store),
 ) -> Response:
     try:
-        store.remove_asset(asset_id)
+        store.remove_asset(asset_id, remove_clips)
     except AssetNotFoundError as error:
         raise HTTPException(status_code=404, detail="Media asset not found") from error
     except AssetInUseError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     return Response(status_code=204)
+
+
+@router.get("/{asset_id}/usage", response_model=list[AssetUsage])
+def get_asset_usage(
+    asset_id: str,
+    store: ProjectStore = Depends(get_project_store),
+) -> list[AssetUsage]:
+    try:
+        return store.asset_usage(asset_id)
+    except AssetNotFoundError as error:
+        raise HTTPException(status_code=404, detail="Media asset not found") from error
+
+
+@router.get("/{asset_id}/waveform")
+def get_asset_waveform(
+    asset_id: str,
+    store: AssetStore = Depends(get_asset_store),
+) -> Response:
+    """One byte for the peak level of every 1/100 s; empty without sound."""
+    try:
+        levels = store.waveform(asset_id)
+    except AssetNotFoundError as error:
+        raise HTTPException(status_code=404, detail="Media asset not found") from error
+    except FfmpegUnavailableError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    return Response(levels, media_type="application/octet-stream")
 
 
 @router.get("/{asset_id}/content")

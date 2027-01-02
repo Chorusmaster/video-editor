@@ -148,8 +148,20 @@ describe('media store', () => {
 
     await expect(store.removeFile(asset.id)).resolves.toBe(true)
 
-    expect(deleteMedia).toHaveBeenCalledWith(asset.id)
+    expect(deleteMedia).toHaveBeenCalledWith(asset.id, false)
     expect(store.files).toHaveLength(0)
     expect(store.selectedFileId).toBeNull()
+  })
+
+  it('accepts a GIF that the backend converted, and recognises it as a duplicate', async () => {
+    const store = useMediaStore()
+    const file = new File(['gif'], 'cat.gif', { type: 'image/gif' })
+    vi.mocked(uploadMedia).mockResolvedValue({
+      ...asset, id: 'gif-1', name: 'cat.gif', size: file.size, loops: true,
+    })
+
+    await store.addFiles([file])
+    expect(store.files[0]).toMatchObject({ type: 'video', loops: true, duration: 2 })
+    await expect(store.addFiles([file])).resolves.toMatchObject({ added: 0, duplicates: 1 })
   })
 })

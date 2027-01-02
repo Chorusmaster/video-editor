@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { onMounted } from 'vue'
-import { useEditorStore } from '@/shared/stores/editor.ts'
+import { useFontsStore } from '@/features/text/fonts.store'
 import "@/styles/index.css"
 import Editor from "@/shared/components/Editor.vue";
 
-const editor = useEditorStore()
+const fontsStore = useFontsStore()
+onMounted(() => { void fontsStore.load() })
 </script>
 
 <template>

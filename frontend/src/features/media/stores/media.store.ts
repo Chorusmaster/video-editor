@@ -143,26 +143,26 @@ export const useMediaStore = defineStore("media", () => {
     selectedFileId.value = id;
   }
 
-  async function removeFile(id: string): Promise<boolean> {
-    const index = files.value.findIndex((file) => file.id === id);
-    if (index === -1) return false;
+  async function removeFile(id: string, removeClips = false): Promise<boolean> {
+    if (!files.value.some((file) => file.id === id)) return false;
 
     const inUse = editorStore.project?.tracks.some((track) =>
       track.clips.some((clip) => clip.mediaId === id),
     ) ?? false;
-    if (inUse) {
+    if (inUse && !removeClips) {
       reportError("This media is used by a project clip and cannot be removed.");
       return false;
     }
 
     try {
-      await deleteMedia(id);
+      await deleteMedia(id, removeClips);
     } catch (error) {
       reportError(`Unable to remove media: ${messageFor(error)}`);
       return false;
     }
 
-    files.value.splice(index, 1);
+    if (removeClips) editorStore.removeMediaClips(id);
+    files.value = files.value.filter((file) => file.id !== id);
     if (selectedFileId.value === id) selectedFileId.value = null;
     errorMessage.value = "";
     return true;

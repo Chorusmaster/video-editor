@@ -30,7 +30,7 @@ function clip(overrides: Partial<Clip> = {}): Clip {
 }
 
 describe('clip property evaluation', () => {
-  it('uses defaults before the first key, interpolates linearly, and holds the last key', () => {
+  it('holds the first key before it, interpolates linearly, and holds the last key', () => {
     const source = clip({
       keyframes: {
         ...createEmptyClipKeyframes(),
@@ -38,7 +38,7 @@ describe('clip property evaluation', () => {
       },
     })
 
-    expect(evaluateClipProperty(source, 'positionX', 3)).toBe(0)
+    expect(evaluateClipProperty(source, 'positionX', 3)).toBe(30)
     expect(evaluateClipProperty(source, 'positionX', 5)).toBe(30)
     expect(evaluateClipProperty(source, 'positionX', 10)).toBe(50)
     expect(evaluateClipProperty(source, 'positionX', 20)).toBe(70)

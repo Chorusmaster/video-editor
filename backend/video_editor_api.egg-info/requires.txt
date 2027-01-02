@@ -1,4 +1,5 @@
 filetype<2,>=1.2
+pillow>=10
 fastapi<1,>=0.115
 python-multipart<1,>=0.0.20
 uvicorn[standard]<1,>=0.30

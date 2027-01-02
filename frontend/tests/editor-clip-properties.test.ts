@@ -45,7 +45,7 @@ describe('editor clip properties', () => {
 
     expect(store.setClipProperty(clip.id, 'positionX', 60, true)).toBe(true)
     expect(clip.keyframes?.positionX).toEqual([{ frame: 15, value: 60 }])
-    expect(evaluateClipTransform(clip, 14).positionX).toBe(0)
+    expect(evaluateClipTransform(clip, 14).positionX).toBe(60)
     expect(evaluateClipTransform(clip, 15).positionX).toBe(60)
   })
 

@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { CopyPlus, FilePlus2, FolderOpen, Save } from '@lucide/vue'
-import { isDialogOpen } from '@/shared/components/BaseDialog.vue'
+import { Clapperboard, CopyPlus, FilePlus2, FolderOpen, Keyboard, Save } from '@lucide/vue'
+import ExportDialog from '@/features/export/ExportDialog.vue'
+import ShortcutsDialog from '@/features/shortcuts/ShortcutsDialog.vue'
+import { useShortcutActions, useShortcutsStore } from '@/features/shortcuts/shortcuts.store'
 import { DEFAULT_PROJECT_NAME, useEditorStore } from '@/shared/stores/editor'
 import ProjectNameDialog from './ProjectNameDialog.vue'
 import ProjectsDialog from './ProjectsDialog.vue'
@@ -10,7 +12,10 @@ import UnsavedChangesDialog from './UnsavedChangesDialog.vue'
 type PendingAction = { type: 'create' } | { type: 'open'; projectId: string }
 
 const editorStore = useEditorStore()
+const shortcutsStore = useShortcutsStore()
 const showProjects = ref(false)
+const showExport = ref(false)
+const showShortcuts = ref(false)
 const nameDialog = ref<'save' | 'copy' | null>(null)
 // What the user asked for before being told about unsaved changes.
 const pendingAction = ref<PendingAction | null>(null)
@@ -22,30 +27,32 @@ const saveState = computed(() => {
   return { label: 'Not saved yet', dot: 'bg-zinc-500' }
 })
 
+useShortcutActions({
+  'save-project': handleSave,
+  'save-copy': () => { nameDialog.value = 'copy' },
+  'open-project': openProjects,
+  'new-project': () => request({ type: 'create' }),
+  export: openExport,
+  'show-shortcuts': () => { showShortcuts.value = true },
+})
+
 onMounted(async () => {
-  window.addEventListener('keydown', handleShortcut)
   window.addEventListener('beforeunload', warnBeforeUnload)
   if (!editorStore.project) editorStore.createProject()
   await editorStore.loadProjects()
 })
 
 onBeforeUnmount(() => {
-  window.removeEventListener('keydown', handleShortcut)
   window.removeEventListener('beforeunload', warnBeforeUnload)
 })
 
-function handleShortcut(event: KeyboardEvent) {
-  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
-  // `code` is the physical key, so the shortcuts also work on a Cyrillic layout.
-  if (event.code !== 'KeyS' && event.code !== 'KeyO') return
-  event.preventDefault()
-  if (event.repeat || isDialogOpen()) return
-  if (event.code === 'KeyS') void handleSave()
-  else openProjects()
-}
-
 function warnBeforeUnload(event: BeforeUnloadEvent) {
   if (editorStore.isDirty) event.preventDefault()
+}
+
+function openExport() {
+  editorStore.playing = false
+  showExport.value = true
 }
 
 function openProjects() {
@@ -111,7 +118,7 @@ async function runPendingAction() {
   <header class="flex h-12 shrink-0 items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2">
     <button
       aria-label="New project"
-      title="New project"
+      :title="shortcutsStore.hint('New project', 'new-project')"
       class="flex items-center gap-1.5 rounded px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-white"
       @click="request({ type: 'create' })"
     >
@@ -120,7 +127,7 @@ async function runPendingAction() {
     </button>
     <button
       aria-label="Open project"
-      title="Open project (Ctrl+O)"
+      :title="shortcutsStore.hint('Open project', 'open-project')"
       class="flex items-center gap-1.5 rounded px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-white"
       @click="openProjects"
     >
@@ -149,7 +156,7 @@ async function runPendingAction() {
 
     <button
       aria-label="Save a copy"
-      title="Save a copy under a new name"
+      :title="shortcutsStore.hint('Save a copy under a new name', 'save-copy')"
       :disabled="editorStore.isSaving || !editorStore.project"
       class="flex items-center gap-1.5 rounded px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-white disabled:opacity-50"
       @click="nameDialog = 'copy'"
@@ -159,14 +166,35 @@ async function runPendingAction() {
     </button>
     <button
       aria-label="Save project"
-      title="Save project (Ctrl+S)"
-      class="flex items-center gap-1.5 rounded bg-emerald-500 px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-emerald-400 disabled:opacity-50"
+      :title="shortcutsStore.hint('Save project', 'save-project')"
+      class="flex items-center gap-1.5 rounded px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-white disabled:opacity-50"
       :disabled="editorStore.isSaving || !editorStore.project"
       @click="handleSave"
     >
       <Save :size="15" />
       Save
     </button>
+    <button
+      aria-label="Keyboard shortcuts"
+      :title="shortcutsStore.hint('Keyboard shortcuts', 'show-shortcuts')"
+      class="rounded p-1.5 text-zinc-300 hover:bg-zinc-800 hover:text-white"
+      @click="showShortcuts = true"
+    >
+      <Keyboard :size="16" />
+    </button>
+    <button
+      aria-label="Export video"
+      :title="shortcutsStore.hint('Export video', 'export')"
+      class="ml-1 flex items-center gap-1.5 rounded bg-emerald-500 px-3 py-1.5 text-xs font-medium text-zinc-950 hover:bg-emerald-400 disabled:opacity-50"
+      :disabled="!editorStore.project"
+      @click="openExport"
+    >
+      <Clapperboard :size="15" />
+      Export
+    </button>
+
+    <ExportDialog v-if="showExport" @close="showExport = false" />
+    <ShortcutsDialog v-if="showShortcuts" @close="showShortcuts = false" />
 
     <ProjectsDialog
       v-if="showProjects"

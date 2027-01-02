@@ -20,15 +20,25 @@ import {
   activeClipsAtFrame,
   advancePlaybackFrame,
   projectEndFrame,
+  repeatedTime,
   sourceTimeAtFrame,
   type ActiveClip,
 } from "@/features/preview/preview.controller";
+import {
+  rotatedExtents,
+  snapAngle,
+  snapToFrame,
+} from "@/features/preview/canvas-snapping";
+import { useShortcutActions, useShortcutsStore } from "@/features/shortcuts/shortcuts.store";
+import TextCanvas from "@/features/text/TextCanvas.vue";
+import { layoutText } from "@/features/text/text-drawing";
 import { evaluateClipTransform } from "@/features/preview/clip-properties";
 import { useEditorStore } from "@/shared/stores/editor";
 import type { ClipTransform, MediaFile } from "@/shared/types";
 
 interface ScheduledClip extends ActiveClip {
-  media: MediaFile;
+  /** Absent for text. */
+  media?: MediaFile;
   layer: number;
   transform: ClipTransform;
 }
@@ -61,6 +71,8 @@ const frameSize = ref({ width: 0, height: 0, left: 0, top: 0 });
 const viewportSize = ref({ width: 0, height: 0 });
 const naturalDimensions = ref<Record<string, { width: number; height: number }>>({});
 const gesture = ref<CanvasGesture | null>(null);
+const snapGuides = ref<{ x: number | null; y: number | null }>({ x: null, y: null });
+const shortcutsStore = useShortcutsStore();
 const framePresets = [
   { id: "16:9", width: 1920, height: 1080 },
   { id: "9:16", width: 1080, height: 1920 },
@@ -78,16 +90,16 @@ const selectedClipId = computed(() =>
 );
 const visualLayers = computed(() => activeClipsAtFrame(
   editorStore.project,
-  editorStore.currentFrame,
-  "video",
+  editorStore.previewFrame,
+  ["video", "text"],
 ).flatMap((active, layer): ScheduledClip[] => {
   const media = mediaStore.files.find((item) => item.id === active.clip.mediaId);
-  if (!media || media.type === "audio") return [];
+  if (!active.clip.text && (!media || media.type === "audio")) return [];
   return [{
     ...active,
     media,
     layer,
-    transform: evaluateClipTransform(active.clip, editorStore.currentFrame),
+    transform: evaluateClipTransform(active.clip, editorStore.previewFrame),
   }];
 }));
 const selectedVisualLayer = computed(() =>
@@ -106,7 +118,7 @@ const frameStyle = computed(() => {
 });
 const audioClips = computed(() => activeClipsAtFrame(
   editorStore.project,
-  editorStore.currentFrame,
+  editorStore.previewFrame,
   "audio",
 ).flatMap((active): ScheduledAudioClip[] => {
   const media = mediaStore.files.find((item) => item.id === active.clip.mediaId);
@@ -190,14 +202,21 @@ function layerTransform(layer: ScheduledClip): ClipTransform {
 function mediaBox(layer: ScheduledClip) {
   const project = editorStore.project;
   const frame = effectiveFrameSize();
+  const frameScale = frame.width / (project?.width ?? frame.width);
+  if (layer.clip.text) {
+    const { width, height } = layoutText(layer.clip.text);
+    return { width: width * frameScale, height: height * frameScale, frameScale };
+  }
+  const crop = layer.clip.crop;
   const dimensions = naturalDimensions.value[layer.clip.id]
-    ?? (layer.media.width && layer.media.height
+    ?? (layer.media?.width && layer.media.height
       ? { width: layer.media.width, height: layer.media.height }
       : null);
-  const sourceWidth = dimensions?.width ?? project?.width ?? frame.width;
-  const sourceHeight = dimensions?.height ?? project?.height ?? frame.height;
+  const sourceWidth = (dimensions?.width ?? project?.width ?? frame.width)
+    * (crop ? (100 - crop.left - crop.right) / 100 : 1);
+  const sourceHeight = (dimensions?.height ?? project?.height ?? frame.height)
+    * (crop ? (100 - crop.top - crop.bottom) / 100 : 1);
   const fit = Math.min(frame.width / sourceWidth, frame.height / sourceHeight);
-  const frameScale = frame.width / (project?.width ?? frame.width);
   return {
     width: sourceWidth * fit,
     height: sourceHeight * fit,
@@ -215,6 +234,27 @@ function layerStyle(layer: ScheduledClip) {
     opacity: transform.opacity / 100,
     transform: `translate(-50%, -50%) translate(${transform.positionX * box.frameScale}px, ${transform.positionY * box.frameScale}px) rotate(${transform.rotation}deg) scale(${transform.scale / 100})`,
   };
+}
+
+/** Places the whole picture so that only its uncropped part fills the layer. */
+function cropStyle(layer: ScheduledClip) {
+  const crop = layer.clip.crop;
+  if (!crop) return { inset: "0", width: "100%", height: "100%" };
+  const visibleWidth = 100 - crop.left - crop.right;
+  const visibleHeight = 100 - crop.top - crop.bottom;
+  return {
+    left: `${-crop.left / visibleWidth * 100}%`,
+    top: `${-crop.top / visibleHeight * 100}%`,
+    width: `${10000 / visibleWidth}%`,
+    height: `${10000 / visibleHeight}%`,
+  };
+}
+
+function textPixelRatio(layer: ScheduledClip): number {
+  const scale = layerTransform(layer).scale / 100;
+  const ratio = mediaBox(layer).frameScale * scale * (window.devicePixelRatio || 1);
+  // Steps avoid redrawing the text on every frame of a zoom.
+  return Math.min(4, Math.max(0.25, 2 ** Math.ceil(Math.log2(ratio))));
 }
 
 function selectionStyle(layer: ScheduledClip) {
@@ -337,6 +377,7 @@ function updateGesture(event: PointerEvent) {
     const frame = effectiveFrameSize();
     next.positionX += (event.clientX - active.startX) * (project?.width ?? frame.width) / frame.width;
     next.positionY += (event.clientY - active.startY) * (project?.height ?? frame.height) / frame.height;
+    snapPosition(active.clipId, next);
   } else {
     const point = pointerPosition(event);
     const project = editorStore.project;
@@ -346,11 +387,16 @@ function updateGesture(event: PointerEvent) {
     const centerY = point.frame.height / 2 + active.startTransform.positionY * frameScaleY;
     const angle = Math.atan2(point.y - centerY, point.x - centerX);
     if (active.mode === "rotate") {
-      next.rotation = active.startTransform.rotation + (angle - active.startAngle) * 180 / Math.PI;
+      const turn = ((angle - active.startAngle) * 180 / Math.PI + 540) % 360 - 180;
+      next.rotation = active.startTransform.rotation + turn;
+      if (event.ctrlKey || event.metaKey) next.rotation = snapAngle(next.rotation);
     } else if (active.startDistance > 0) {
       const distance = Math.hypot(point.x - centerX, point.y - centerY);
       next.scale = Math.max(0.01, active.startTransform.scale * distance / active.startDistance);
     }
+  }
+  for (const key of Object.keys(next) as Array<keyof ClipTransform>) {
+    next[key] = Math.round(next[key] * 100) / 100 + 0;
   }
   const changed = Object.keys(next).some(
     (key) => next[key as keyof ClipTransform] !== active.startTransform[key as keyof ClipTransform],
@@ -358,7 +404,30 @@ function updateGesture(event: PointerEvent) {
   gesture.value = { ...active, transform: next, changed };
 }
 
+function snapPosition(clipId: string, transform: ClipTransform) {
+  const layer = visualLayers.value.find((item) => item.clip.id === clipId);
+  if (!layer) return;
+  const frame = effectiveFrameSize();
+  const { width, height, frameScale } = mediaBox(layer);
+  const result = snapToFrame(
+    {
+      centerX: frame.width / 2 + transform.positionX * frameScale,
+      centerY: frame.height / 2 + transform.positionY * frameScale,
+      ...rotatedExtents(
+        width * transform.scale / 200,
+        height * transform.scale / 200,
+        transform.rotation,
+      ),
+    },
+    frame,
+  );
+  transform.positionX += result.offsetX / frameScale;
+  transform.positionY += result.offsetY / frameScale;
+  snapGuides.value = { x: result.guideX, y: result.guideY };
+}
+
 function removeGestureListeners() {
+  snapGuides.value = { x: null, y: null };
   window.removeEventListener("pointermove", updateGesture);
   window.removeEventListener("pointerup", finishGesture);
   window.removeEventListener("pointercancel", cancelGesture);
@@ -424,22 +493,29 @@ function setMediaElement(
 
 function syncMediaElements() {
   const active = [...visualLayers.value, ...audioClips.value]
-    .filter((item) => item.media.type === "video" || item.media.type === "audio");
+    .flatMap(({ clip, track, media }) =>
+      media?.type === "video" || media?.type === "audio" ? [{ clip, track, media }] : []);
   const activeIds = new Set(active.map((item) => item.clip.id));
   const frameRate = editorStore.project?.frameRate ?? 30;
 
   for (const item of active) {
     const element = mediaElements.get(item.clip.id);
     if (!element) continue;
-    const sourceTime = sourceTimeAtFrame(item.clip, editorStore.currentFrame, frameRate);
-    if (sourceTime === null) continue;
+    const clipTime = sourceTimeAtFrame(item.clip, editorStore.previewFrame, frameRate);
+    if (clipTime === null) continue;
+    const sourceTime = repeatedTime(clipTime, item.media);
+    let drift = Math.abs(element.currentTime - sourceTime);
+    // The end of a repeating animation is right next to its beginning.
+    if (item.media.loops && item.media.duration) {
+      drift = Math.min(drift, Math.abs(item.media.duration - drift));
+    }
 
     element.muted = item.track.muted;
     if (typeof item.clip.volume === "number" && Number.isFinite(item.clip.volume)) {
       element.volume = Math.min(1, Math.max(0, item.clip.volume));
     }
 
-    if (!editorStore.playing || element.paused || Math.abs(element.currentTime - sourceTime) > 0.15) {
+    if (!editorStore.playing || element.paused || drift > 0.15) {
       try {
         element.currentTime = sourceTime;
       } catch (error) {
@@ -466,7 +542,7 @@ function syncMediaElements() {
 
 watch(
   () => [
-    editorStore.currentFrame,
+    editorStore.previewFrame,
     editorStore.playing,
     visualLayers.value,
     audioClips.value,
@@ -557,6 +633,22 @@ function stepFrame(amount: number) {
   editorStore.seekToFrame(nextFrame);
 }
 
+function goToEnd() {
+  editorStore.playing = false;
+  editorStore.seekToFrame(endFrame.value);
+}
+
+const oneSecond = () => Math.round(editorStore.project?.frameRate ?? 30);
+useShortcutActions({
+  "play-pause": togglePlayback,
+  "previous-frame": () => stepFrame(-1),
+  "next-frame": () => stepFrame(1),
+  "back-second": () => stepFrame(-oneSecond()),
+  "forward-second": () => stepFrame(oneSecond()),
+  "go-to-start": goToStart,
+  "go-to-end": goToEnd,
+});
+
 function formatTimecode(frame: number, frameRate: number): string {
   const wholeSeconds = Math.floor(frame / frameRate);
   const frameNumber = Math.floor(frame - wholeSeconds * frameRate);
@@ -636,53 +728,78 @@ function messageFor(error: unknown): string {
     </header>
 
     <div
-      class="flex min-h-0 flex-1 items-center justify-center bg-zinc-800 px-4"
+      class="flex min-h-0 flex-1 items-center justify-center bg-zinc-800 px-8 py-7"
       @pointerdown.self="deselectCanvas"
     >
       <div
         ref="frameViewportElement"
         data-testid="preview-frame-viewport"
-        class="flex h-full w-full items-center justify-center overflow-hidden"
+        class="flex h-full w-full items-center justify-center"
         @pointerdown.self="deselectCanvas"
       >
-        <div
-          ref="frameElement"
-          data-testid="project-frame"
-          class="relative max-h-full w-full max-w-full overflow-hidden rounded-sm border border-zinc-700 bg-black"
-          @pointerdown.self="deselectCanvas"
-          :style="frameStyle"
-        >
-          <template v-for="layer in visualLayers" :key="layer.clip.id">
-            <div
-              class="absolute left-1/2 top-1/2 block cursor-move touch-none"
-              :data-testid="`visual-layer-${layer.clip.id}`"
-              :style="layerStyle(layer)"
-              @pointerdown.stop="onLayerPointerDown($event, layer)"
-            >
-              <img
-                v-if="layer.media.type === 'image'"
-                :src="layer.media.src"
-                :alt="layer.media.name"
-                class="size-full select-none object-fill"
-                draggable="false"
-                @load="rememberImageDimensions(layer.clip.id, $event)"
-              />
-              <video
-                v-else
-                :ref="(element) => setMediaElement(layer.clip.id, element)"
-                :src="layer.media.src"
-                :muted="layer.track.muted"
-                playsinline
-                preload="auto"
-                class="size-full object-fill"
-                @loadedmetadata="onVideoMetadata(layer.clip.id)"
-              />
-            </div>
-          </template>
+        <div class="relative shrink-0">
+          <div
+            ref="frameElement"
+            data-testid="project-frame"
+            class="relative overflow-hidden bg-black outline outline-zinc-700"
+            @pointerdown.self="deselectCanvas"
+            :style="frameStyle"
+          >
+            <template v-for="layer in visualLayers" :key="layer.clip.id">
+              <div
+                class="absolute left-1/2 top-1/2 block cursor-move touch-none"
+                :data-testid="`visual-layer-${layer.clip.id}`"
+                :style="layerStyle(layer)"
+                @pointerdown.stop="onLayerPointerDown($event, layer)"
+              >
+                <TextCanvas
+                  v-if="layer.clip.text"
+                  :text="layer.clip.text"
+                  :pixel-ratio="textPixelRatio(layer)"
+                  class="block size-full"
+                />
+                <div v-else-if="layer.media" class="relative size-full overflow-hidden">
+                  <img
+                    v-if="layer.media.type === 'image'"
+                    :src="layer.media.src"
+                    :alt="layer.media.name"
+                    class="absolute max-w-none select-none object-fill"
+                    :style="cropStyle(layer)"
+                    draggable="false"
+                    @load="rememberImageDimensions(layer.clip.id, $event)"
+                  />
+                  <video
+                    v-else
+                    :ref="(element) => setMediaElement(layer.clip.id, element)"
+                    :src="layer.media.src"
+                    :muted="layer.track.muted"
+                    :loop="layer.media.loops"
+                    playsinline
+                    preload="auto"
+                    class="absolute max-w-none object-fill"
+                    :style="cropStyle(layer)"
+                    @loadedmetadata="onVideoMetadata(layer.clip.id)"
+                  />
+                </div>
+              </div>
+            </template>
+          </div>
+          <div
+            v-if="snapGuides.x !== null"
+            data-testid="snap-guide-x"
+            class="pointer-events-none absolute inset-y-0 z-10 w-px -translate-x-1/2 bg-sky-400"
+            :style="{ left: `${snapGuides.x}px` }"
+          />
+          <div
+            v-if="snapGuides.y !== null"
+            data-testid="snap-guide-y"
+            class="pointer-events-none absolute inset-x-0 z-10 h-px -translate-y-1/2 bg-sky-400"
+            :style="{ top: `${snapGuides.y}px` }"
+          />
           <div
             v-if="selectedVisualLayer && selectedGeometry"
             class="pointer-events-none absolute inset-0"
-            :style="{ zIndex: 1000 }"
+            :style="{ zIndex: 20 }"
             data-testid="selection-controls"
           >
             <div
@@ -702,7 +819,7 @@ function messageFor(error: unknown): string {
               />
               <button
                 aria-label="Rotate selected clip"
-                title="Rotate clip"
+                title="Rotate clip (hold Ctrl for 15° steps)"
                 class="pointer-events-auto absolute size-3 rounded-full border-2 border-emerald-300 bg-zinc-950"
                 :style="handleStyle(selectedGeometry.rotation)"
                 @pointerdown.stop="onHandlePointerDown($event, selectedVisualLayer, 'rotate')"
@@ -736,7 +853,7 @@ function messageFor(error: unknown): string {
         <button
           aria-label="Go to start"
           class="flex size-7.5 items-center justify-center rounded-md transition hover:bg-zinc-800 hover:text-zinc-100"
-          title="Go to start"
+          :title="shortcutsStore.hint('Go to start', 'go-to-start')"
           @click="goToStart"
         >
           <SkipBack :size="17" />
@@ -744,7 +861,7 @@ function messageFor(error: unknown): string {
         <button
           :aria-label="editorStore.playing ? 'Pause' : 'Play'"
           class="flex size-8.5 items-center justify-center rounded-full bg-emerald-400 text-zinc-950 transition hover:scale-105 hover:bg-emerald-300"
-          title="Play / Pause"
+          :title="shortcutsStore.hint('Play / pause', 'play-pause')"
           @click="togglePlayback"
         >
           <Pause v-if="editorStore.playing" :size="18" fill="currentColor" />
@@ -753,7 +870,7 @@ function messageFor(error: unknown): string {
         <button
           aria-label="Next frame"
           class="flex size-7.5 items-center justify-center rounded-md transition hover:bg-zinc-800 hover:text-zinc-100"
-          title="Next frame"
+          :title="shortcutsStore.hint('Next frame', 'next-frame')"
           @click="stepFrame(1)"
         >
           <SkipForward :size="17" />

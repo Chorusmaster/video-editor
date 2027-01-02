@@ -2,12 +2,14 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import type {
   Clip,
+  ClipCrop,
   ClipTransform,
   ClipTransformProperty,
   MediaFile,
   MediaType,
   Project,
   SelectedElement,
+  TextContent,
   Track,
   TrackType,
 } from '@/shared/types'
@@ -15,8 +17,13 @@ import {
   cloneClipKeyframes,
   createEmptyClipKeyframes,
   DEFAULT_CLIP_TRANSFORM,
+  evaluateClipTransform,
   insertClipKeyframe,
+  isValidClipCrop,
   isValidClipTransform,
+  keyframeFrames,
+  moveClipKeyframes,
+  removeClipKeyframe,
 } from '@/features/preview/clip-properties'
 import {
   canPlace,
@@ -24,11 +31,13 @@ import {
   durationFramesForMedia,
   duplicateClipAt,
   firstAvailableStartAfter,
+  insertTrack,
   isFramePosition,
   keepClipLeftOf,
   keepClipRightOf,
   reconcileProjectMedia,
   removeEmptyTracks,
+  removeMediaFromProject,
   resizeClipAnimation,
   splitClipAt,
 } from './editor/timeline-operations'
@@ -61,12 +70,22 @@ export const useEditorStore = defineStore('editor', () => {
   const playing = ref(false)
   const zoom = ref(1)
   const snappingEnabled = ref(true)
+  // The preview axis follows the cursor over the timeline while it is enabled.
+  const previewAxisEnabled = ref(readPreviewAxis())
+  const hovered = ref<{ frame: number; clipId: string | null } | null>(null)
+  const skimFrame = computed(() =>
+    previewAxisEnabled.value && !playing.value ? hovered.value?.frame ?? null : null,
+  )
+  /** The frame to show: at the preview axis, or at the playhead without it. */
+  const previewFrame = computed(() => skimFrame.value ?? currentFrame.value)
   const savedProjects = ref<ProjectSummary[]>([])
   const errorMessage = ref('')
   const isSaving = ref(false)
   const isLoading = ref(false)
   const savedSnapshot = ref('')
   const timelineHistory = ref(createTimelineHistory())
+  // Clip-relative frame of the keyframe picked on the timeline.
+  const selectedKeyframeFrame = ref<number | null>(null)
   const isDirty = computed(() =>
     project.value !== null && projectSnapshot(project.value) !== savedSnapshot.value,
   )
@@ -137,12 +156,53 @@ export const useEditorStore = defineStore('editor', () => {
       return null
     }
 
-    const compatibleType: TrackType = media.type === 'audio' ? 'audio' : 'video'
     const clipDuration = durationFramesForMedia(media, current.frameRate)
     if (clipDuration < 1) {
       reportError(`Unable to place ${media.name}: media duration is unavailable.`)
       return null
     }
+    return placeClip(
+      current,
+      { mediaId: media.id },
+      media.type === 'audio' ? 'audio' : 'video',
+      clipDuration,
+      trackId,
+      startFrame,
+      forceNewTrack,
+    )
+  }
+
+  function addTextClip(
+    text: TextContent,
+    trackId?: string,
+    startFrame = currentFrame.value,
+    forceNewTrack = false,
+  ): Clip | null {
+    const current = project.value
+    if (!current || !isFramePosition(startFrame)) {
+      reportError('Create or open a project before adding text.')
+      return null
+    }
+    return placeClip(
+      current,
+      { text: { ...text } },
+      'text',
+      textDurationFrames(current.frameRate),
+      trackId,
+      startFrame,
+      forceNewTrack,
+    )
+  }
+
+  function placeClip(
+    current: Project,
+    content: Pick<Clip, 'mediaId' | 'text'>,
+    compatibleType: TrackType,
+    clipDuration: number,
+    trackId: string | undefined,
+    startFrame: number,
+    forceNewTrack: boolean,
+  ): Clip | null {
 
     let target = forceNewTrack
       ? undefined
@@ -175,12 +235,12 @@ export const useEditorStore = defineStore('editor', () => {
     const beforeEdit = JSON.stringify(current)
     if (!target) {
       target = newTrack
-      current.tracks.push(target)
+      insertTrack(current, target)
     }
 
     const clip: Clip = {
       id: crypto.randomUUID(),
-      mediaId: media.id,
+      ...content,
       startFrame: resolvedStartFrame,
       endFrame: resolvedStartFrame + clipDuration,
       sourceOffsetFrame: 0,
@@ -188,8 +248,9 @@ export const useEditorStore = defineStore('editor', () => {
       effects: [],
     }
     target.clips.push(clip)
-    if (!current.media.some((reference) => reference.assetId === media.id)) {
-      current.media.push({ assetId: media.id })
+    const { mediaId } = content
+    if (mediaId && !current.media.some((reference) => reference.assetId === mediaId)) {
+      current.media.push({ assetId: mediaId })
     }
     selectedElement.value = { type: 'clip', element: clip }
     touchProject(current)
@@ -199,6 +260,7 @@ export const useEditorStore = defineStore('editor', () => {
   }
 
   function selectClip(clipId: string | null): boolean {
+    selectedKeyframeFrame.value = null
     if (clipId === null) {
       selectedElement.value = null
       return true
@@ -229,6 +291,7 @@ export const useEditorStore = defineStore('editor', () => {
     value: number,
     keyframe = false,
   ): boolean {
+    // Once a property is animated, a new value belongs to the playhead's frame.
     const current = project.value
     const found = findClip(clipId)
     if (!current || !found || !Number.isFinite(value)) {
@@ -246,7 +309,7 @@ export const useEditorStore = defineStore('editor', () => {
     }
 
     const beforeEdit = JSON.stringify(current)
-    if (keyframe) {
+    if (keyframe || (found.clip.keyframes?.[property].length ?? 0) > 0) {
       const frame = clipRelativeFrame(found.clip, currentFrame.value)
       found.clip.keyframes = insertClipKeyframe(found.clip, property, frame, value)
     } else {
@@ -254,6 +317,124 @@ export const useEditorStore = defineStore('editor', () => {
     }
     selectedElement.value = { type: 'clip', element: found.clip }
     finishTimelineEdit(current, beforeEdit)
+    return true
+  }
+
+  function editableClip(clipId: string): { current: Project; clip: Clip } | null {
+    const current = project.value
+    const found = findClip(clipId)
+    if (!current || !found) {
+      reportError('The selected clip could not be found.')
+      return null
+    }
+    if (found.track.locked) {
+      reportError('Clips cannot be edited on a locked track.')
+      return null
+    }
+    return { current, clip: found.clip }
+  }
+
+  function removeKeyframe(
+    clipId: string,
+    property: ClipTransformProperty,
+    frame: number,
+  ): boolean {
+    const target = editableClip(clipId)
+    if (!target?.clip.keyframes?.[property].some((item) => item.frame === frame)) return false
+    const beforeEdit = JSON.stringify(target.current)
+    Object.assign(target.clip, removeClipKeyframe(target.clip, property, frame))
+    finishTimelineEdit(target.current, beforeEdit)
+    return true
+  }
+
+  function removeKeyframesAt(clipId: string, frame: number): boolean {
+    const target = editableClip(clipId)
+    if (!target || !keyframeFrames(target.clip).includes(frame)) return false
+    const beforeEdit = JSON.stringify(target.current)
+    for (const property of Object.keys(DEFAULT_CLIP_TRANSFORM) as ClipTransformProperty[]) {
+      Object.assign(target.clip, removeClipKeyframe(target.clip, property, frame))
+    }
+    selectedKeyframeFrame.value = null
+    finishTimelineEdit(target.current, beforeEdit)
+    return true
+  }
+
+  function moveKeyframes(clipId: string, from: number, to: number): boolean {
+    const target = editableClip(clipId)
+    if (!target || !Number.isInteger(to)) return false
+    const last = target.clip.endFrame - target.clip.startFrame - 1
+    const destination = Math.max(0, Math.min(last, to))
+    if (destination === from || !keyframeFrames(target.clip).includes(from)) return false
+    const beforeEdit = JSON.stringify(target.current)
+    target.clip.keyframes = moveClipKeyframes(target.clip, from, destination)
+    selectedKeyframeFrame.value = destination
+    finishTimelineEdit(target.current, beforeEdit)
+    return true
+  }
+
+  /** Adds a keyframe for the whole transform at the playhead, or removes it. */
+  function toggleKeyframesAtPlayhead(): boolean {
+    const selected = selectedElement.value
+    if (selected?.type !== 'clip') return false
+    const target = editableClip(selected.element.id)
+    if (!target) return false
+    const { current, clip } = target
+    const frame = currentFrame.value - clip.startFrame
+    if (frame < 0 || currentFrame.value >= clip.endFrame || isAudioClip(clip.id)) return false
+    if (keyframeFrames(clip).includes(frame)) return removeKeyframesAt(clip.id, frame)
+
+    const beforeEdit = JSON.stringify(current)
+    const shown = evaluateClipTransform(clip, currentFrame.value)
+    for (const property of Object.keys(shown) as ClipTransformProperty[]) {
+      clip.keyframes = insertClipKeyframe(clip, property, frame, shown[property])
+    }
+    finishTimelineEdit(current, beforeEdit)
+    return true
+  }
+
+  function isAudioClip(clipId: string): boolean {
+    return findClip(clipId)?.track.type === 'audio'
+  }
+
+  function setClipCrop(clipId: string, crop: ClipCrop | null): boolean {
+    const target = editableClip(clipId)
+    if (!target) return false
+    if (crop && !isValidClipCrop(crop)) {
+      reportError('The crop must leave part of the picture visible.')
+      return false
+    }
+    const beforeEdit = JSON.stringify(target.current)
+    if (crop && Object.values(crop).some((side) => side > 0)) target.clip.crop = { ...crop }
+    else delete target.clip.crop
+    if (JSON.stringify(target.current) === beforeEdit) return true
+    finishTimelineEdit(target.current, beforeEdit)
+    return true
+  }
+
+  let lastTextEdit: { key: string; at: number; beforeEdit: string } | null = null
+
+  function setClipText(clipId: string, changes: Partial<TextContent>): boolean {
+    const target = editableClip(clipId)
+    if (!target?.clip.text) return false
+    const beforeEdit = JSON.stringify(target.current)
+    target.clip.text = { ...target.clip.text, ...changes }
+
+    // Typing or dragging a slider is one edit for undo, not one per character.
+    const key = `${clipId}:${Object.keys(changes).join()}`
+    const now = Date.now()
+    const { undoStack, redoStack } = timelineHistory.value
+    const continues = lastTextEdit?.key === key
+      && now - lastTextEdit.at < 1000
+      && undoStack.at(-1) === lastTextEdit.beforeEdit
+      && redoStack.length === 0
+    if (continues && lastTextEdit) {
+      lastTextEdit.at = now
+      touchProject(target.current)
+      errorMessage.value = ''
+    } else {
+      lastTextEdit = { key, at: now, beforeEdit }
+      finishTimelineEdit(target.current, beforeEdit)
+    }
     return true
   }
 
@@ -314,7 +495,9 @@ export const useEditorStore = defineStore('editor', () => {
     const frame = clipRelativeFrame(found.clip, currentFrame.value)
     const nextKeyframes = cloneClipKeyframes(found.clip.keyframes)
     const nextTransform = { ...DEFAULT_CLIP_TRANSFORM, ...found.clip.transform }
+    const shown = evaluateClipTransform(found.clip, currentFrame.value)
     for (const property of Object.keys(normalized) as ClipTransformProperty[]) {
+      if (normalized[property] === shown[property]) continue
       if (nextKeyframes[property].length > 0) {
         nextKeyframes[property] = insertClipKeyframe(
           { ...found.clip, keyframes: nextKeyframes },
@@ -432,7 +615,7 @@ export const useEditorStore = defineStore('editor', () => {
     clip.startFrame = resolvedStartFrame
     clip.endFrame = resolvedStartFrame + duration
     destinationTrack.clips.push(clip)
-    current.tracks.push(destinationTrack)
+    insertTrack(current, destinationTrack)
     selectedElement.value = { type: 'clip', element: clip }
     touchProject(current)
     recordTimelineEdit(timelineHistory.value, beforeEdit)
@@ -470,9 +653,13 @@ export const useEditorStore = defineStore('editor', () => {
       reportError('Clips cannot be edited on a locked track.')
       return false
     }
-    const sourceOffsetFrame = mediaType === 'image'
-      ? 0
-      : clip.sourceOffsetFrame + startFrame - clip.startFrame
+    let sourceOffsetFrame = clip.sourceOffsetFrame + startFrame - clip.startFrame
+    if (mediaType === 'image') {
+      // An image with a duration is an animation: it repeats in both directions.
+      sourceOffsetFrame = sourceDurationFrames
+        ? (sourceOffsetFrame % sourceDurationFrames + sourceDurationFrames) % sourceDurationFrames
+        : 0
+    }
     const sourceEndFrame = sourceOffsetFrame + endFrame - startFrame
     const extendsPastSource = mediaType !== 'image'
       && sourceDurationFrames !== undefined
@@ -576,6 +763,35 @@ export const useEditorStore = defineStore('editor', () => {
     snappingEnabled.value = enabled
   }
 
+  function setPreviewAxisEnabled(enabled: boolean) {
+    previewAxisEnabled.value = enabled
+    try {
+      localStorage.setItem(PREVIEW_AXIS_KEY, String(enabled))
+    } catch (error) {
+      console.error('Unable to remember the preview axis setting.', error)
+    }
+  }
+
+  function setHoveredFrame(frame: number | null, clipId: string | null = null) {
+    hovered.value = frame === null ? null : { frame, clipId }
+  }
+
+  /** Cuts happen at the preview axis, in the clip under it, when it is shown. */
+  function findCut(): { track: Track; clip: Clip; frame: number } | null {
+    const selected = selectedElement.value
+    const selectedId = selected?.type === 'clip' ? selected.element.id : null
+    const frame = previewFrame.value
+    const clipId = (skimFrame.value === null ? null : hovered.value?.clipId) ?? selectedId
+    const found = clipId ? findClip(clipId) : null
+    if (!found) return null
+    if (found.track.locked) {
+      reportError('Clips cannot be edited on a locked track.')
+      return null
+    }
+    if (frame <= found.clip.startFrame || frame >= found.clip.endFrame) return null
+    return { ...found, frame }
+  }
+
   function renameTrack(trackId: string, name: string): boolean {
     const current = project.value
     const track = current?.tracks.find((item) => item.id === trackId)
@@ -632,20 +848,13 @@ export const useEditorStore = defineStore('editor', () => {
   }
 
   function splitSelectedClip(): boolean {
-    const selected = selectedElement.value
-    if (selected?.type !== 'clip') return false
-    const found = findClip(selected.element.id)
-    if (!found) return false
-    if (found.track.locked) {
-      reportError('Clips cannot be edited on a locked track.')
-      return false
-    }
-    const { clip, track } = found
-    if (currentFrame.value <= clip.startFrame || currentFrame.value >= clip.endFrame) return false
+    const cut = findCut()
+    if (!cut) return false
+    const { clip, track, frame } = cut
 
     const current = project.value!
     const beforeEdit = JSON.stringify(current)
-    const split = splitClipAt(clip, currentFrame.value, crypto.randomUUID())
+    const split = splitClipAt(clip, frame, crypto.randomUUID())
     Object.assign(clip, split.left)
     track.clips.push(split.right)
     selectedElement.value = { type: 'clip', element: clip }
@@ -662,28 +871,32 @@ export const useEditorStore = defineStore('editor', () => {
   }
 
   function trimSelectedClip(side: 'left' | 'right'): boolean {
-    const selected = selectedElement.value
-    if (selected?.type !== 'clip') return false
-    const found = findClip(selected.element.id)
-    if (!found) return false
-    if (found.track.locked) {
-      reportError('Clips cannot be edited on a locked track.')
-      return false
-    }
-    const { clip } = found
-    if (currentFrame.value <= clip.startFrame || currentFrame.value >= clip.endFrame) return false
+    const cut = findCut()
+    if (!cut) return false
+    const { clip, frame } = cut
 
     const current = project.value!
     const beforeEdit = JSON.stringify(current)
     Object.assign(
       clip,
       side === 'left'
-        ? keepClipRightOf(clip, currentFrame.value)
-        : keepClipLeftOf(clip, currentFrame.value),
+        ? keepClipRightOf(clip, frame)
+        : keepClipLeftOf(clip, frame),
     )
     selectedElement.value = { type: 'clip', element: clip }
     finishTimelineEdit(current, beforeEdit)
     return true
+  }
+
+  /** Deletes the picked keyframe if there is one, otherwise the selected clip. */
+  function deleteSelection(): boolean {
+    const selected = selectedElement.value
+    const frame = selectedKeyframeFrame.value
+    if (selected?.type === 'clip' && frame !== null) {
+      const { id, startFrame } = selected.element
+      if (currentFrame.value === startFrame + frame && removeKeyframesAt(id, frame)) return true
+    }
+    return deleteSelectedClip()
   }
 
   function deleteSelectedClip(): boolean {
@@ -722,6 +935,23 @@ export const useEditorStore = defineStore('editor', () => {
     selectedElement.value = { type: 'clip', element: duplicate }
     finishTimelineEdit(current, beforeEdit)
     return duplicate
+  }
+
+  /**
+   * Drops the clips of a media file that no longer exists. The undo history and
+   * the saved state lose them too, because undoing could not bring the file back.
+   */
+  function removeMediaClips(mediaId: string) {
+    const without = (snapshot: string) => {
+      const parsed = JSON.parse(snapshot) as Project
+      removeMediaFromProject(parsed, mediaId)
+      return JSON.stringify(parsed)
+    }
+    const history = timelineHistory.value
+    history.undoStack = history.undoStack.map(without)
+    history.redoStack = history.redoStack.map(without)
+    if (savedSnapshot.value) savedSnapshot.value = without(savedSnapshot.value)
+    if (project.value) replaceProject(JSON.parse(without(JSON.stringify(project.value))) as Project)
   }
 
   function findClip(clipId: string): { track: Track; clip: Clip } | null {
@@ -908,6 +1138,12 @@ export const useEditorStore = defineStore('editor', () => {
     playing,
     zoom,
     snappingEnabled,
+    previewAxisEnabled,
+    setPreviewAxisEnabled,
+    setHoveredFrame,
+    skimFrame,
+    previewFrame,
+    removeMediaClips,
     canUndo,
     canRedo,
     savedProjects,
@@ -920,10 +1156,19 @@ export const useEditorStore = defineStore('editor', () => {
     createProject,
     addMediaClip,
     addMediaClipToNewTrack,
+    addTextClip,
     selectClip,
+    selectedKeyframeFrame,
     setProjectDimensions,
     setClipProperty,
     setClipVolume,
+    setClipCrop,
+    setClipText,
+    removeKeyframe,
+    removeKeyframesAt,
+    moveKeyframes,
+    toggleKeyframesAtPlayhead,
+    deleteSelection,
     resetClipTransform,
     commitCanvasTransform,
     moveClip,
@@ -953,6 +1198,20 @@ export const useEditorStore = defineStore('editor', () => {
     openSavedProject,
   }
 })
+
+const PREVIEW_AXIS_KEY = 'video-editor.preview-axis'
+
+function readPreviewAxis(): boolean {
+  try {
+    return localStorage.getItem(PREVIEW_AXIS_KEY) === 'true'
+  } catch {
+    return false
+  }
+}
+
+export function textDurationFrames(frameRate: number): number {
+  return Math.round(3 * frameRate)
+}
 
 // `updatedAt` changes on every edit, including undo, so it says nothing about
 // whether the content differs from what was saved.

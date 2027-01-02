@@ -1,18 +1,21 @@
 import { apiUrl, readApiError } from '@/shared/api'
 import type {
   Clip,
+  ClipCrop,
   ClipTransform,
   ClipTransformProperty,
   Effect,
   EffectType,
   Project,
   ProjectMediaReference,
+  TextContent,
   Track,
   TrackType,
 } from '@/shared/types'
 import {
   createEmptyClipKeyframes,
   DEFAULT_CLIP_TRANSFORM,
+  isValidClipCrop,
   isValidClipKeyframes,
   isValidClipTransform,
 } from '@/features/preview/clip-properties'
@@ -140,6 +143,51 @@ function parseClipKeyframes(value: unknown, duration: number): Clip['keyframes']
   return keyframes
 }
 
+function parseCrop(value: unknown): ClipCrop {
+  const sides = isRecord(value)
+    ? [value.left, value.top, value.right, value.bottom]
+    : []
+  if (sides.length === 4 && sides.every((side) => typeof side === 'number')) {
+    const [left, top, right, bottom] = sides as [number, number, number, number]
+    const crop = { left, top, right, bottom }
+    if (isValidClipCrop(crop)) return crop
+  }
+  throw new Error('The project service returned an invalid clip crop.')
+}
+
+function parseText(value: unknown): TextContent {
+  if (
+    !isRecord(value)
+    || typeof value.content !== 'string'
+    || typeof value.fontSize !== 'number'
+    || !(value.fontSize > 0)
+    || typeof value.bold !== 'boolean'
+    || typeof value.italic !== 'boolean'
+    || (value.align !== 'left' && value.align !== 'center' && value.align !== 'right')
+    || typeof value.strokeWidth !== 'number'
+    || !(value.strokeWidth >= 0)
+  ) {
+    throw new Error('The project service returned an invalid text clip.')
+  }
+  return {
+    content: value.content,
+    fontFamily: requiredString(value, 'fontFamily'),
+    fontSize: value.fontSize,
+    bold: value.bold,
+    italic: value.italic,
+    align: value.align,
+    ...(value.textCase === 'upper' || value.textCase === 'lower'
+      ? { textCase: value.textCase }
+      : {}),
+    color: requiredString(value, 'color'),
+    strokeColor: requiredString(value, 'strokeColor'),
+    strokeWidth: value.strokeWidth,
+    ...(typeof value.backgroundColor === 'string'
+      ? { backgroundColor: value.backgroundColor }
+      : {}),
+  }
+}
+
 function parseClip(value: unknown): Clip {
   if (!isRecord(value)) throw new Error('The project service returned an invalid clip.')
   const { startFrame, endFrame, sourceOffsetFrame, volume, effects } = value
@@ -158,7 +206,10 @@ function parseClip(value: unknown): Clip {
   const duration = endFrame - startFrame
   return {
     id: requiredString(value, 'id'),
-    mediaId: requiredString(value, 'mediaId'),
+    ...(value.text === undefined
+      ? { mediaId: requiredString(value, 'mediaId') }
+      : { text: parseText(value.text) }),
+    ...(value.crop === undefined ? {} : { crop: parseCrop(value.crop) }),
     startFrame,
     endFrame,
     sourceOffsetFrame,
@@ -222,7 +273,7 @@ function parseProject(value: unknown): Project {
   const media = value.media.map(parseMediaReference)
   const tracks = value.tracks.map(parseTrack)
   const mediaIds = media.map((reference) => reference.assetId)
-  const clipIds = tracks.flatMap((track) => track.clips.map((clip) => clip.mediaId))
+  const clipIds = tracks.flatMap((track) => track.clips.flatMap((clip) => clip.mediaId ?? []))
   if (
     new Set(mediaIds).size !== mediaIds.length
     || new Set(clipIds).size !== new Set(mediaIds).size

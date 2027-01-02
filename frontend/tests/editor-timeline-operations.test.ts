@@ -1,9 +1,13 @@
+import { createPinia, setActivePinia } from 'pinia'
 import { describe, expect, it } from 'vitest'
 
+import { repeatedTime } from '@/features/preview/preview.controller'
+import { useEditorStore } from '@/shared/stores/editor'
 import {
   createTrack,
   constrainResizeBoundary,
   duplicateClipAt,
+  durationFramesForMedia,
   firstAvailableStartAfter,
   keepClipLeftOf,
   keepClipRightOf,
@@ -12,7 +16,7 @@ import {
   removeEmptyTracks,
   splitClipAt,
 } from '@/shared/stores/editor/timeline-operations'
-import type { Clip, Project, Track } from '@/shared/types'
+import type { Clip, MediaFile, Project, Track } from '@/shared/types'
 
 function clip(overrides: Partial<Clip> = {}): Clip {
   return {
@@ -128,5 +132,37 @@ describe('timeline operations', () => {
       locked: false,
       visible: true,
     })
+  })
+
+  it('repeats short animations and lets them extend past both ends of the source', () => {
+    const media: MediaFile = {
+      id: 'gif', name: 'a.gif', type: 'video', src: '/a', size: 1, duration: 1, loops: true,
+    }
+    expect(durationFramesForMedia(media, 30)).toBe(90)
+    expect(repeatedTime(2.25, media)).toBeCloseTo(0.25)
+
+    setActivePinia(createPinia())
+    const editor = useEditorStore()
+    editor.createProject()
+    const clip = editor.addMediaClip(media, undefined, 60)!
+    const trackId = editor.project!.tracks[0]!.id
+    expect(editor.resizeClip(trackId, clip.id, 20, 300, 'image', 30)).toBe(true)
+    expect(clip).toMatchObject({ startFrame: 20, endFrame: 300, sourceOffsetFrame: 20 })
+  })
+
+  it('forgets deleted media in the undo history and the saved state', () => {
+    setActivePinia(createPinia())
+    const editor = useEditorStore()
+    editor.createProject()
+    const media: MediaFile = { id: 'a', name: 'a.png', type: 'image', src: '/a', size: 1 }
+    editor.addMediaClip(media)
+    editor.addMediaClip({ ...media, id: 'b' }, undefined, 200)
+    editor.deleteSelectedClip()
+
+    editor.removeMediaClips('b')
+    editor.undo()
+    expect(editor.project?.tracks.flatMap((track) => track.clips).map((clip) => clip.mediaId))
+      .toEqual(['a'])
+    expect(editor.project?.media).toEqual([{ assetId: 'a' }])
   })
 })

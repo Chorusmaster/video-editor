@@ -1,12 +1,23 @@
 import json
+import logging
 import shutil
+import time
 import uuid
 from pathlib import Path, PureWindowsPath
 from typing import BinaryIO
 
 import filetype
 
+from app.media_processing import (
+    MediaProcessingError,
+    convert_animation,
+    is_animated,
+    read_waveform,
+)
 from app.models import MediaAsset, MediaType
+from app.rendering.tools import FfmpegUnavailableError
+
+logger = logging.getLogger(__name__)
 
 
 class InvalidMediaError(ValueError):
@@ -53,10 +64,9 @@ class AssetStore:
                 src=f"/api/assets/{asset_id}/content",
                 size=size,
             )
-            (staging_directory / "metadata.json").write_text(
-                json.dumps(asset.model_dump(by_alias=True, exclude_none=True)),
-                encoding="utf-8",
-            )
+            if media_type == "image" and is_animated(source_path):
+                asset = self._convert_animation(asset, source_path)
+            self._write_metadata(staging_directory, asset)
             staging_directory.replace(self.assets_directory / asset_id)
             return asset
         finally:
@@ -69,7 +79,7 @@ class AssetStore:
         return [
             self._read_metadata(directory)
             for directory in sorted(self.assets_directory.iterdir())
-            if directory.is_dir() and not directory.name.startswith(".")
+            if not directory.name.startswith(".") and (directory / "metadata.json").is_file()
         ]
 
     def get(self, asset_id: str) -> tuple[MediaAsset, Path]:
@@ -87,7 +97,73 @@ class AssetStore:
 
     def remove(self, asset_id: str) -> None:
         _, source_path = self.get(asset_id)
-        shutil.rmtree(source_path.parent)
+        directory = source_path.parent
+        # Without its metadata the asset is gone, even if Windows still keeps the
+        # file open for a browser; `maintain` clears up what is left over.
+        (directory / "metadata.json").unlink()
+        for _ in range(5):
+            shutil.rmtree(directory, ignore_errors=True)
+            if not directory.exists():
+                return
+            time.sleep(0.1)
+
+    def waveform(self, asset_id: str) -> bytes:
+        asset, source_path = self.get(asset_id)
+        if asset.type == "image" or asset.loops:
+            return b""
+        cached = source_path.with_name("waveform.bin")
+        if cached.is_file():
+            return cached.read_bytes()
+        levels = read_waveform(source_path)
+        temporary = source_path.with_name(f".{uuid.uuid4()}.tmp")
+        temporary.write_bytes(levels)
+        temporary.replace(cached)
+        return levels
+
+    def maintain(self) -> None:
+        """Removes leftovers and converts animations uploaded as still images."""
+        if not self.assets_directory.is_dir():
+            return
+        for directory in list(self.assets_directory.iterdir()):
+            if directory.is_dir() and not (directory / "metadata.json").is_file():
+                shutil.rmtree(directory, ignore_errors=True)
+        for asset in self.list():
+            if asset.type != "image":
+                continue
+            try:
+                _, source_path = self.get(asset.id)
+                if is_animated(source_path):
+                    converted = self._convert_animation(asset, source_path)
+                    self._write_metadata(source_path.parent, converted)
+            except (AssetNotFoundError, FfmpegUnavailableError, MediaProcessingError) as error:
+                logger.warning("Animation %s stays a still image: %s", asset.name, error)
+
+    @staticmethod
+    def _convert_animation(asset: MediaAsset, source_path: Path) -> MediaAsset:
+        temporary = source_path.with_name("converting.webm")
+        try:
+            animation = convert_animation(source_path, temporary)
+            source_path.unlink()
+            temporary.replace(source_path.with_name("source.webm"))
+        finally:
+            temporary.unlink(missing_ok=True)
+        return asset.model_copy(
+            update={
+                "type": "video",
+                "loops": True,
+                "width": animation.width,
+                "height": animation.height,
+                "duration": animation.duration,
+            }
+        )
+
+    @staticmethod
+    def _write_metadata(directory: Path, asset: MediaAsset) -> None:
+        temporary = directory / ".metadata.tmp"
+        temporary.write_text(
+            json.dumps(asset.model_dump(by_alias=True, exclude_none=True)), encoding="utf-8"
+        )
+        temporary.replace(directory / "metadata.json")
 
     @staticmethod
     def _read_metadata(directory: Path) -> MediaAsset:

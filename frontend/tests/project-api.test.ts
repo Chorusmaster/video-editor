@@ -70,7 +70,7 @@ describe('project clip animation parsing', () => {
     const fetch = vi.fn().mockResolvedValue(response(data))
     vi.stubGlobal('fetch', fetch)
 
-    await saveProject(data as Project)
+    await saveProject(data as unknown as Project)
 
     const request = fetch.mock.calls[0]?.[1] as RequestInit
     expect(JSON.parse(request.body as string)).toMatchObject({

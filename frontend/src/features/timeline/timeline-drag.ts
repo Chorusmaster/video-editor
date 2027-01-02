@@ -1,7 +1,9 @@
 import { shallowRef } from 'vue'
+import type { TextContent } from '@/shared/types'
 
 export type TimelineDragDescriptor =
   | { kind: 'media'; mediaId: string }
+  | { kind: 'text'; text: TextContent }
   | {
       kind: 'clip'
       trackId: string

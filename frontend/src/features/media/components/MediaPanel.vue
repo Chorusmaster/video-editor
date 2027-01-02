@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
-import { Film, FolderOpen, Upload } from "@lucide/vue";
+import { Film, FolderOpen, Type, Upload } from "@lucide/vue";
 
 import MediaLibrary from "./MediaLibrary.vue";
+import TextPresets from "@/features/text/TextPresets.vue";
 import { useMediaStore } from "@/features/media/stores/media.store.ts";
 import { useEditorStore } from "@/shared/stores/editor";
 
@@ -14,6 +15,7 @@ const editorStore = useEditorStore();
 
 const tabs = [
   { id: "media", label: "Media", icon: Film },
+  { id: "text", label: "Text", icon: Type },
   { id: "files", label: "Files", icon: FolderOpen },
 ];
 
@@ -89,6 +91,8 @@ function handleDragLeave(event: DragEvent) {
         :key="tab.id"
         @click="activeTab = tab.id"
         :title="tab.label"
+        :aria-label="tab.label"
+        :aria-pressed="activeTab === tab.id"
         class="flex h-9 w-9 items-center justify-center rounded-md transition"
         :class="
           activeTab === tab.id
@@ -119,6 +123,7 @@ function handleDragLeave(event: DragEvent) {
     <!-- Menu content -->
     <div class="relative flex min-h-0 flex-1 flex-col">
       <MediaLibrary v-if="activeTab === 'media'" />
+      <TextPresets v-else-if="activeTab === 'text'" />
 
       <div
         v-else
